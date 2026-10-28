@@ -50,12 +50,22 @@ struct DesktopAIUsageProvider: AIUsageProvider {
         } else {
             if let plan = object["planUsage"] as? [String: Any] {
                 let reset = timestamp(object["billingCycleEnd"])
-                if let limit = number(plan["limit"]), limit > 0,
-                   let used = number(plan["includedSpend"]) ?? (plan["includedSpend"] == nil ? 0 : nil), used >= 0 {
-                    metrics.append(.amount(label: "套餐额度", remaining: max(0, limit - used) / 100, limit: limit / 100,
-                                           unit: "USD", resetsAt: reset, isUnlimited: false, warnsWhenLow: true))
-                } else if let used = number(plan["totalPercentUsed"]), used >= 0 {
-                    metrics.append(.quotaWindow(label: "套餐额度", remainingFraction: max(0, 1 - used / 100), resetsAt: reset))
+                // Current Cursor plans expose separate model pools. The legacy dollar
+                // allowance may be exhausted while both model pools still have capacity.
+                for (field, label) in [("autoPercentUsed", "Cursor 模型"), ("apiPercentUsed", "其他模型")] {
+                    if let used = number(plan[field]), used >= 0 {
+                        metrics.append(.quotaWindow(label: label,
+                            remainingFraction: max(0, 1 - used / 100), resetsAt: reset))
+                    }
+                }
+                if metrics.isEmpty {
+                    if let used = number(plan["totalPercentUsed"]), used >= 0 {
+                        metrics.append(.quotaWindow(label: "总额度", remainingFraction: max(0, 1 - used / 100), resetsAt: reset))
+                    } else if let limit = number(plan["limit"]), limit > 0,
+                              let used = number(plan["includedSpend"]) ?? (plan["includedSpend"] == nil ? 0 : nil), used >= 0 {
+                        metrics.append(.amount(label: "内含金额余额", remaining: max(0, limit - used) / 100, limit: limit / 100,
+                                               unit: "USD", resetsAt: reset, isUnlimited: false, warnsWhenLow: true))
+                    }
                 }
             }
             if let spend = object["spendLimitUsage"] as? [String: Any],

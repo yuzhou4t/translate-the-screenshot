@@ -117,6 +117,44 @@ struct DesktopAIUsageTests {
         }
     }
 
+    @Test @MainActor func cursorSplitQuotasOverrideExhaustedLegacyDollarPool() throws {
+        let data = Data(#"{"billingCycleEnd":"1794450806000","planUsage":{"totalSpend":36963,"includedSpend":7000,"bonusSpend":29963,"limit":7000,"remainingBonus":false,"autoPercentUsed":29.678333333333335,"apiPercentUsed":49.054545454545455,"totalPercentUsed":30.112423625254582},"spendLimitUsage":{"limitType":"user"},"enabled":true,"displayMessage":"You've hit your usage limit"}"#.utf8)
+        let snapshot = try DesktopAIUsageProvider.parse(data: data, id: .cursor, now: .now)
+        #expect(snapshot.metrics.count == 2)
+        #expect(snapshot.metrics.map(\.label) == ["Cursor 模型", "其他模型"])
+        #expect(abs((snapshot.metrics.first?.remainingFraction ?? 0) - 0.7032166666666666) < 0.000001)
+        #expect(!snapshot.needsAttention)
+        if snapshot.metrics.count == 2 {
+            #expect(abs((snapshot.metrics[1].remainingFraction ?? 0) - 0.5094545454545454) < 0.000001)
+        }
+        if let path = ProcessInfo.processInfo.environment["TTS_CURSOR_FIX_UI_OUTPUT"] {
+            let view = NSHostingView(rootView: ZStack {
+                TTSWindowBackground()
+                AIUsageProviderDetailView(providerID: .cursor,
+                    state: AIUsageProviderViewState(snapshot: snapshot, failure: nil, isRefreshing: false, lastAttemptAt: .now),
+                    tokenStore: AIUsageTokenStore(), codexAccountSwitcherStore: CodexAccountSwitcherStore(),
+                    onBack: {}, onRefresh: {})
+            })
+            view.frame = NSRect(x: 0, y: 0, width: 420, height: 560)
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+        }
+    }
+
+    @Test func cursorAuthoritativePercentageFallbackAndZero() throws {
+        let now = Date.now
+        let total = try DesktopAIUsageProvider.parse(data: Data(#"{"planUsage":{"limit":7000,"includedSpend":7000,"totalPercentUsed":20}}"#.utf8), id: .cursor, now: now)
+        #expect(total.metrics.map(\.label) == ["总额度"])
+        #expect(total.metrics.first?.remainingFraction == 0.8)
+        let split = try DesktopAIUsageProvider.parse(data: Data(#"{"planUsage":{"autoPercentUsed":0,"apiPercentUsed":105,"totalPercentUsed":35}}"#.utf8), id: .cursor, now: now)
+        #expect(split.metrics.count == 2)
+        #expect(split.metrics[0].remainingFraction == 1)
+        #expect(split.metrics[1].remainingFraction == 0)
+        #expect(split.needsAttention)
+    }
+
     @Test func cursorCentsAndBudget() throws {
         let data = Data(#"{"billingCycleEnd":"1793491200000","planUsage":{"limit":2000,"includedSpend":800},"spendLimitUsage":{"individualLimit":1000,"individualUsed":900}}"#.utf8)
         let result = try DesktopAIUsageProvider.parse(data: data, id: .cursor, now: .now)
