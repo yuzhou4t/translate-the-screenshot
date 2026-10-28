@@ -80,6 +80,7 @@ final class AIUsageStore: ObservableObject {
             isInstalled: detectedProviderIDs.contains(.gemini)
         )
         settingsStore.seedInitialProviderVisibility(detectedProviderIDs)
+        settingsStore.enableDesktopProvidersIfNeeded(detected: detectedProviderIDs)
         refreshLoop = Task { [weak self] in
             guard let self else { return }
             await self.refreshAll()

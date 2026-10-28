@@ -153,7 +153,7 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
                 return try readCodex(period: period, now: now)
             case .grok:
                 return try readGrok(period: period, now: now)
-            case .deepSeek, .miniMax, .gemini:
+            case .deepSeek, .miniMax, .gemini, .grokBot, .cursor:
                 throw AIUsageTokenReadError.unsupported
             }
         }.value

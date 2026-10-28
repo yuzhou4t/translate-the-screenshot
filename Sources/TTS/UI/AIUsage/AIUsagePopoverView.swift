@@ -851,7 +851,18 @@ struct AIUsageProviderDetailView: View {
         }
     }
 
+    @ViewBuilder
     private var tokenSection: some View {
+        if providerID == .grokBot || providerID == .cursor {
+            Text("此服务暂未接入可靠的本地 Token 统计。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        } else {
+            supportedTokenSection
+        }
+    }
+
+    private var supportedTokenSection: some View {
         let tokenState = tokenStore.state(providerID: providerID, period: selectedPeriod)
 
         return VStack(alignment: .leading, spacing: 8) {

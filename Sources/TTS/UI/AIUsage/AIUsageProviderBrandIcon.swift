@@ -45,7 +45,7 @@ struct AIUsageProviderBrandIcon: View {
         switch providerID {
         case .codex:
             [Color(red: 0.12, green: 0.14, blue: 0.16), Color(red: 0.02, green: 0.03, blue: 0.04)]
-        case .grok:
+        case .grok, .grokBot, .cursor:
             [Color(red: 0.20, green: 0.22, blue: 0.25), Color.black]
         case .deepSeek:
             [Color(red: 0.36, green: 0.52, blue: 1.00), Color(red: 0.18, green: 0.34, blue: 0.91)]
@@ -66,6 +66,17 @@ private final class AIUsageProviderIconCache {
     func image(for providerID: AIUsageProviderID) -> NSImage? {
         if let image = images[providerID] {
             return image
+        }
+        if providerID == .cursor || providerID == .grokBot {
+            let name = providerID == .cursor ? "Cursor" : "Grok Bot"
+            let paths = ["/Applications/\(name).app", NSHomeDirectory() + "/Applications/\(name).app"]
+            if let path = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+                let resource = providerID == .cursor ? "Cursor.icns" : "icon.icns"
+                if let image = NSImage(contentsOfFile: path + "/Contents/Resources/" + resource) {
+                    images[providerID] = image
+                    return image
+                }
+            }
         }
         let url = AIUsageProviderBrandAssets.overrideDirectoryURL?
             .appendingPathComponent("\(providerID.brandResourceName).svg")
@@ -90,7 +101,8 @@ private extension AIUsageProviderID {
     var brandResourceName: String {
         switch self {
         case .codex: "ProviderIcon-codex"
-        case .grok: "ProviderIcon-grok"
+        case .grok, .grokBot: "ProviderIcon-grok"
+        case .cursor: "ProviderIcon-cursor"
         case .deepSeek: "ProviderIcon-deepseek"
         case .miniMax: "ProviderIcon-minimax"
         case .gemini: "ProviderIcon-antigravity"

@@ -302,6 +302,7 @@ struct AIUsageTests {
 
         var settings = AIUsageSettings.default
         settings.visibleProviderIDs = Set(AIUsageProviderID.allCases)
+        settings.providerOrder = [.grokBot, .cursor] + AIUsageProviderID.allCases.filter { $0 != .grokBot && $0 != .cursor }
         settings.didSeedProviderVisibility = true
         defaults.set(try JSONEncoder().encode(settings), forKey: "tts.aiUsage.settings.v1")
 
@@ -330,6 +331,12 @@ struct AIUsageTests {
                     .init(label: "Chat", usedFraction: 0.12),
                 ]
             ),
+            AIUsageSnapshot(providerID: .grokBot,
+                metrics: [.quotaWindow(label: "周额度", remainingFraction: 0.72, resetsAt: now.addingTimeInterval(210_000))],
+                planName: "测试数据", source: "界面测试", updatedAt: now),
+            AIUsageSnapshot(providerID: .cursor,
+                metrics: [.amount(label: "套餐额度", remaining: 12, limit: 20, unit: "USD", resetsAt: nil, isUnlimited: false, warnsWhenLow: true)],
+                planName: "测试数据", source: "界面测试", updatedAt: now),
             AIUsageSnapshot(
                 providerID: .deepSeek,
                 metrics: [.balance(label: "API 余额", total: 12.50, currency: "USD", paid: 10, granted: 2.5)],

@@ -3,6 +3,8 @@ import SwiftUI
 struct AIUsageSettingsView: View {
     @ObservedObject var viewModel: AIUsageSettingsViewModel
 
+    @State private var desktopConnectionMessage: String?
+
     var body: some View {
         SettingsPage(
             title: "订阅监控",
@@ -29,7 +31,7 @@ struct AIUsageSettingsView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .frame(height: 286)
+                .frame(height: 398)
 
                 HStack {
                     Text("后台每 5 分钟刷新；打开弹窗且数据超过 1 分钟时会按需刷新。")
@@ -79,6 +81,46 @@ struct AIUsageSettingsView: View {
                     message: "\(viewModel.configurationStatus(for: .grok))。优先通过 Grok CLI 读取 Billing；旧版 CLI 不支持时复用同一份本机登录态读取官方共享周额度，不读取浏览器 Cookie。",
                     systemImage: AIUsageProviderID.grok.systemImage
                 )
+
+                SettingsInfoRow(
+                    title: "Grok Bot",
+                    message: "读取 Grok Bot 当前登录账号的官方周额度；与 Grok CLI 分开展示。首次读取可能需要允许 TTS 访问该应用的安全存储。",
+                    systemImage: AIUsageProviderID.grokBot.systemImage
+                )
+
+                settingsDivider
+
+                SettingsInfoRow(
+                    title: "Cursor",
+                    message: "读取 Cursor 当前登录账号的套餐额度和按量付费上限。按量付费上限是消费预算，不代表免费余额；此处不提供本地 Token 估算。",
+                    systemImage: AIUsageProviderID.cursor.systemImage
+                )
+
+                HStack {
+                    ForEach([AIUsageProviderID.grokBot, .cursor]) { id in
+                        Button("连接 \(id.displayName)") {
+                            Task {
+                                do {
+                                    _ = try await Task.detached(priority: .utility) {
+                                        try DesktopAIUsageCredentials.accessToken(for: id, allowInteraction: true)
+                                    }.value
+                                    desktopConnectionMessage = "\(id.displayName) 登录状态已连接。"
+                                    viewModel.refreshNow()
+                                } catch let failure as AIUsageFailure {
+                                    desktopConnectionMessage = failure.message
+                                } catch {
+                                    desktopConnectionMessage = "暂时无法读取登录状态。"
+                                }
+                            }
+                        }
+                        .buttonStyle(TTSSecondaryButtonStyle())
+                    }
+                }
+                if let desktopConnectionMessage {
+                    Text(desktopConnectionMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 settingsDivider
 

@@ -6,6 +6,8 @@ enum AIUsageProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
     case deepSeek = "deepseek"
     case miniMax = "minimax"
     case gemini
+    case grokBot
+    case cursor
 
     var id: String { rawValue }
 
@@ -15,6 +17,10 @@ enum AIUsageProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
             "ChatGPT / Codex"
         case .grok:
             "Grok 共享额度"
+        case .grokBot:
+            "Grok Bot"
+        case .cursor:
+            "Cursor"
         case .deepSeek:
             "DeepSeek"
         case .miniMax:
@@ -30,6 +36,10 @@ enum AIUsageProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
             "sparkles"
         case .grok:
             "bolt.fill"
+        case .grokBot:
+            "bolt.fill"
+        case .cursor:
+            "cursorarrow"
         case .deepSeek:
             "wave.3.right"
         case .miniMax:

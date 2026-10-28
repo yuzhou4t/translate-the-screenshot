@@ -23,6 +23,8 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
     let descriptors: [AIUsageProviderDescriptor] = [
         .init(id: .codex, setupSummary: "读取本机 ChatGPT 或 Codex CLI 登录态"),
         .init(id: .grok, setupSummary: "复用本机 Grok CLI 登录态读取共享周额度"),
+        .init(id: .grokBot, setupSummary: "读取 Grok Bot 当前账号的周额度"),
+        .init(id: .cursor, setupSummary: "读取 Cursor 当前账号的套餐与按量付费用量"),
         .init(id: .deepSeek, setupSummary: "使用监控专用 Key，或复用翻译服务 Key"),
         .init(id: .miniMax, setupSummary: "使用 MiniMax Coding Plan API Key"),
         .init(id: .gemini, setupSummary: "读取本机 AntiGravity 登录态与模型配额"),
@@ -51,6 +53,9 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
            FileManager.default.fileExists(atPath: AIUsageBinaryLocator.grokAuthFilePath()) {
             detected.insert(.grok)
         }
+        for id in [AIUsageProviderID.grokBot, .cursor] where DesktopAIUsageCredentials.isInstalled(id) {
+            detected.insert(id)
+        }
         if hasDeepSeekKey() {
             detected.insert(.deepSeek)
         }
@@ -74,6 +79,9 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
             return FileManager.default.fileExists(atPath: AIUsageBinaryLocator.grokAuthFilePath())
                 ? "已检测到 Grok CLI 登录态"
                 : "已安装 Grok CLI，但尚未登录"
+        case .grokBot, .cursor:
+            return DesktopAIUsageCredentials.isInstalled(id)
+                ? "已安装；刷新时读取当前登录账号" : "请先安装并登录 \(id.displayName)"
         case .deepSeek:
             if keychainService.containsAPIKey(account: Self.deepSeekUsageKeyAccount) {
                 return "已保存监控专用 Key"
@@ -106,6 +114,11 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
                 throw AIUsageFailure.notConfigured("未检测到 Grok CLI。")
             }
             return GrokUsageProvider(binaryPath: binary)
+        case .grokBot, .cursor:
+            guard DesktopAIUsageCredentials.isInstalled(id) else {
+                throw AIUsageFailure.notConfigured("请先安装并登录 \(id.displayName)。")
+            }
+            return DesktopAIUsageProvider(id: id)
         case .deepSeek:
             guard let apiKey = resolvedDeepSeekKey() else {
                 throw AIUsageFailure.notConfigured("请配置 DeepSeek 监控 Key，或启用翻译 Key 复用。")

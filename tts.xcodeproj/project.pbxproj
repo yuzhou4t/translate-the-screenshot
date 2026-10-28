@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D36000000000000000000002 /* DesktopAIUsageProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000002 /* DesktopAIUsageProvider.swift */; };
+		D36000000000000000000001 /* DesktopAIUsageCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000001 /* DesktopAIUsageCredentials.swift */; };
 		200000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000001 /* AppDelegate.swift */; };
 		200000000000000000000002 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000002 /* AppServices.swift */; };
 		200000000000000000000003 /* HotkeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000003 /* HotkeyManager.swift */; };
@@ -124,6 +126,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D35000000000000000000002 /* DesktopAIUsageProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/DesktopAIUsageProvider.swift; sourceTree = "<group>"; };
+		D35000000000000000000001 /* DesktopAIUsageCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/DesktopAIUsageCredentials.swift; sourceTree = "<group>"; };
 		100000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppDelegate.swift; sourceTree = "<group>"; };
 		100000000000000000000002 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppServices.swift; sourceTree = "<group>"; };
 		100000000000000000000003 /* HotkeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/HotkeyManager.swift; sourceTree = "<group>"; };
@@ -303,6 +307,8 @@
 				10000000000000000000005D /* ScreenRecordingPanels.swift */,
 				10000000000000000000005E /* ScreenRecordingSelection.swift */,
 				100000000000000000000046 /* AIUsageModels.swift */,
+				D35000000000000000000002 /* DesktopAIUsageProvider.swift */,
+				D35000000000000000000001 /* DesktopAIUsageCredentials.swift */,
 				100000000000000000000047 /* AIUsageSettingsStore.swift */,
 				100000000000000000000048 /* AIUsageRPCProcess.swift */,
 				100000000000000000000049 /* AIUsageProviders.swift */,
@@ -489,6 +495,8 @@
 				20000000000000000000005D /* ScreenRecordingPanels.swift in Sources */,
 				20000000000000000000005E /* ScreenRecordingSelection.swift in Sources */,
 				200000000000000000000046 /* AIUsageModels.swift in Sources */,
+				D36000000000000000000002 /* DesktopAIUsageProvider.swift in Sources */,
+				D36000000000000000000001 /* DesktopAIUsageCredentials.swift in Sources */,
 				200000000000000000000047 /* AIUsageSettingsStore.swift in Sources */,
 				200000000000000000000048 /* AIUsageRPCProcess.swift in Sources */,
 				200000000000000000000049 /* AIUsageProviders.swift in Sources */,
