@@ -1,10 +1,91 @@
 #if canImport(Testing)
 @testable import TTS
 import Foundation
+import AppKit
+import SwiftUI
 import Testing
 
 @Suite("Desktop AI usage")
 struct DesktopAIUsageTests {
+    @Test func liveDesktopUsageWhenExplicitlyEnabled() async throws {
+        guard ProcessInfo.processInfo.environment["TTS_DESKTOP_USAGE_LIVE"] == "1" else { return }
+        for id in [AIUsageProviderID.grokBot, .cursor] {
+            let snapshot = try await DesktopAIUsageProvider(id: id).fetchUsage()
+            #expect(snapshot.providerID == id)
+            #expect(!snapshot.metrics.isEmpty)
+            #expect(snapshot.metrics.allSatisfy { metric in
+                guard let fraction = metric.remainingFraction else { return true }
+                return (0...1).contains(fraction)
+            })
+            print("Desktop usage verified: \(id.rawValue), metrics=\(snapshot.metrics.count)")
+        }
+    }
+
+    @Test func codexPeriodUsesDeltasAndIgnoresRepeatedEvents() throws {
+        let data = Data(#"""
+        {"timestamp":"2026-10-27T23:59:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":20,"cached_input_tokens":50}}}}
+        {"timestamp":"2026-10-28T00:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":160,"output_tokens":30,"cached_input_tokens":80}}}}
+        {"timestamp":"2026-10-28T00:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":160,"output_tokens":30,"cached_input_tokens":80}}}}
+        {"timestamp":"2026-10-29T00:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"output_tokens":50,"cached_input_tokens":90}}}}
+        """#.utf8)
+        let since = try #require(ISO8601DateFormatter().date(from: "2026-10-28T00:00:00Z"))
+        let until = since.addingTimeInterval(86400 - 1)
+        let counts = AIUsageLocalTokenReader.parseCodexPeriod(data, since: since, until: until)
+        #expect(counts.input == 60)
+        #expect(counts.output == 10)
+        #expect(counts.cachedInput == 30)
+        #expect(counts.totalTokens == 70)
+    }
+
+    @Test func codexFirstEventUsesLastUsageInsteadOfInheritedTotal() {
+        let data = Data(#"{"timestamp":"2026-10-28T00:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10000,"output_tokens":2000},"last_token_usage":{"input_tokens":10,"output_tokens":2}}}}"#.utf8)
+        let counts = AIUsageLocalTokenReader.parseCodexPeriod(data, since: .distantPast, until: .distantFuture)
+        #expect(counts.totalTokens == 12)
+    }
+
+    @Test func localReaderDeduplicatesArchivedSessions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tts-token-fixture-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessionName = "rollout-2026-10-28-\(UUID()).jsonl"
+        let data = Data(#"{"timestamp":"2026-10-28T00:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"output_tokens":2}}}}"#.utf8)
+        for folder in ["sessions/2026/10/28", "archived_sessions"] {
+            let directory = root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appendingPathComponent(sessionName))
+        }
+        let reader = AIUsageLocalTokenReader(environment: ["CODEX_HOME": root.path])
+        let summary = try await reader.read(providerID: .codex, period: .allTime, now: .distantFuture)
+        #expect(summary.totalTokens == 12)
+        #expect(summary.limitations.isEmpty)
+    }
+
+    @Test @MainActor func tokenOverviewAndOptionalLocalAcceptance() async throws {
+        let store = AIUsageTokenStore(reader: LocalTokenFixture())
+        await store.loadOverview(period: .day)?.value
+        #expect(store.completedPeriods.contains(.day))
+        #expect(store.state(providerID: .codex, period: .day).summary?.totalTokens == 1200)
+        #expect(store.state(providerID: .grok, period: .day).summary?.totalTokens == 1200)
+        if let path = ProcessInfo.processInfo.environment["TTS_TOKEN_UI_OUTPUT"] {
+            let view = NSHostingView(rootView: ZStack {
+                TTSWindowBackground()
+                AIUsageTokenOverviewView(tokenStore: store, onBack: {})
+            })
+            view.frame = NSRect(x: 0, y: 0, width: 420, height: 560)
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+        }
+        if ProcessInfo.processInfo.environment["TTS_TOKEN_LIVE"] == "1" {
+            let real = AIUsageTokenStore()
+            await real.loadOverview(period: .day)?.value
+            for id in [AIUsageProviderID.codex, .grok] {
+                let state = real.state(providerID: id, period: .day)
+                print("Local token acceptance: \(id.rawValue), total=\(state.summary?.totalTokens ?? 0), limitations=\(state.summary?.limitations.count ?? 0), message=\(state.message ?? "none")")
+            }
+        }
+    }
+
     @Test func requestAndAuthenticationFailure() async throws {
         for id in [AIUsageProviderID.grokBot, .cursor] {
             let provider = DesktopAIUsageProvider(id: id, client: DesktopUsageHTTPFixture(status: 401), tokenReader: { _ in "test-token" })
@@ -81,6 +162,14 @@ struct DesktopAIUsageTests {
         #expect(!reloaded.visibleProviderIDs.contains(.cursor))
     }
 }
+private struct LocalTokenFixture: AIUsageLocalTokenReading {
+    func read(providerID: AIUsageProviderID, period: AIUsageTokenPeriod, now: Date) async throws -> AIUsageTokenSummary {
+        AIUsageTokenSummary(providerID: providerID, period: period, inputTokens: 1000,
+            cachedInputTokens: 300, outputTokens: 200, reasoningTokens: 50,
+            source: "界面测试数据", updatedAt: now)
+    }
+}
+
 private struct DesktopUsageHTTPFixture: AIUsageHTTPClient {
     var status: Int
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {

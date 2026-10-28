@@ -4,6 +4,7 @@ enum AIUsageTokenPeriod: String, CaseIterable, Identifiable, Sendable {
     case day
     case week
     case month
+    case allTime
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum AIUsageTokenPeriod: String, CaseIterable, Identifiable, Sendable {
         case .day: "今日"
         case .week: "本周"
         case .month: "本月"
+        case .allTime: "全部记录"
         }
     }
 
@@ -22,6 +24,8 @@ enum AIUsageTokenPeriod: String, CaseIterable, Identifiable, Sendable {
         case .week:
             return calendar.dateInterval(of: .weekOfYear, for: now)?.start
                 ?? calendar.startOfDay(for: now)
+        case .allTime:
+            return .distantPast
         case .month:
             return calendar.dateInterval(of: .month, for: now)?.start
                 ?? calendar.startOfDay(for: now)
@@ -38,6 +42,8 @@ struct AIUsageTokenSummary: Equatable, Sendable {
     var reasoningTokens: Int
     var source: String
     var updatedAt: Date
+
+    var limitations: [String] = []
 
     var totalTokens: Int { inputTokens + outputTokens }
 
@@ -56,11 +62,14 @@ struct AIUsageTokenViewState: Equatable, Sendable {
 enum AIUsageTokenReadError: Error, Equatable, Sendable {
     case unsupported
     case noData
+    case readLimited
 
     var message: String {
         switch self {
         case .unsupported:
             "此服务暂时没有可靠的本地 Token 记录。"
+        case .readLimited:
+            "记录不可读或超过读取预算，本次未纳入合计。"
         case .noData:
             "所选时间内还没有可统计的 Token 记录。"
         }
@@ -114,11 +123,42 @@ final class AIUsageTokenStore: ObservableObject {
                 )
                 summaries[key] = summary
             } catch let error as AIUsageTokenReadError {
+                summaries[key] = nil
                 messages[key] = error.message
             } catch {
+                summaries[key] = nil
                 messages[key] = "暂时无法读取本地 Token 记录。"
             }
             loadingKeys.remove(key)
+        }
+    }
+
+    @Published private(set) var refreshingPeriods: Set<AIUsageTokenPeriod> = []
+    @Published private(set) var completedPeriods: Set<AIUsageTokenPeriod> = []
+
+    @discardableResult
+    func loadOverview(period: AIUsageTokenPeriod) -> Task<Void, Never>? {
+        guard !refreshingPeriods.contains(period) else { return nil }
+        refreshingPeriods.insert(period)
+        let now = Date.now
+        return Task { [reader] in
+            for id in [AIUsageProviderID.codex, .grok] {
+                let key = Self.key(providerID: id, period: period)
+                loadingKeys.insert(key)
+                messages[key] = nil
+                do {
+                    summaries[key] = try await reader.read(providerID: id, period: period, now: now)
+                } catch let error as AIUsageTokenReadError {
+                    summaries[key] = nil
+                    messages[key] = error.message
+                } catch {
+                    summaries[key] = nil
+                    messages[key] = "暂时无法读取本地记录，本次未纳入合计。"
+                }
+                loadingKeys.remove(key)
+            }
+            completedPeriods.insert(period)
+            refreshingPeriods.remove(period)
         }
     }
 
@@ -165,20 +205,56 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
     ) throws -> AIUsageTokenSummary {
         let root = environment["CODEX_HOME"]
             ?? URL(fileURLWithPath: homeDirectory).appendingPathComponent(".codex").path
-        let sessionsRoot = URL(fileURLWithPath: root, isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
-        let urls = Self.codexSessionFiles(
-            sessionsRoot: sessionsRoot,
-            since: period.startDate(now: now),
-            now: now
-        )
+        let since = period.startDate(now: now)
+        let roots = ["sessions", "archived_sessions"].map {
+            URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent($0)
+        }
+        var urls: [URL] = []
+        var limitations: [String] = []
+        var examined = 0
+        for directory in roots {
+            guard FileManager.default.fileExists(atPath: directory.path) else { continue }
+            guard let enumerator = FileManager.default.enumerator(at: directory,
+                includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in false }) else {
+                limitations.append("部分 Codex 目录不可读")
+                continue
+            }
+            for case let url as URL in enumerator {
+                examined += 1
+                if examined > 20_000 {
+                    limitations.append("已达到文件检查上限，部分记录未统计")
+                    break
+                }
+                guard url.pathExtension == "jsonl", let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      (values.contentModificationDate ?? .distantFuture) >= since else { continue }
+                urls.append(url)
+            }
+            if examined > 20_000 { break }
+        }
+        urls.sort { $0.path < $1.path }
+        var seen = Set<String>()
+        var remainingBytes = 64 * 1024 * 1024
         var totals = AIUsageTokenCounts.zero
         for url in urls {
-            guard let data = Self.tailData(url: url, maximumBytes: 128 * 1024),
-                  let counts = Self.parseCodexSessionTail(data) else { continue }
-            totals += counts
+            // Rollout filenames end with a stable session UUID, including archived copies.
+            let suffix = String(url.deletingPathExtension().lastPathComponent.suffix(36))
+            let identity = UUID(uuidString: suffix) == nil ? url.lastPathComponent : suffix
+            guard !seen.contains(identity) else { continue }
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= remainingBytes,
+                  let data = try? Data(contentsOf: url), data.count <= remainingBytes else {
+                limitations.append("部分 Codex 记录不可读或超过本次 64 MB 读取预算")
+                continue
+            }
+            remainingBytes -= data.count
+            seen.insert(identity)
+            totals += Self.parseCodexPeriod(data, since: since, until: now)
         }
-        guard totals.totalTokens > 0 else { throw AIUsageTokenReadError.noData }
+        guard totals.totalTokens > 0 else {
+            throw limitations.isEmpty ? AIUsageTokenReadError.noData : AIUsageTokenReadError.readLimited
+        }
         return AIUsageTokenSummary(
             providerID: .codex,
             period: period,
@@ -186,8 +262,9 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
             cachedInputTokens: totals.cachedInput,
             outputTokens: totals.output,
             reasoningTokens: totals.reasoning,
-            source: "Codex 本地会话",
-            updatedAt: now
+            source: "Codex 本机会话与归档 · 按事件时间",
+            updatedAt: now,
+            limitations: Array(Set(limitations)).sorted()
         )
     }
 
@@ -199,12 +276,15 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
             ?? URL(fileURLWithPath: homeDirectory).appendingPathComponent(".grok").path
         let url = URL(fileURLWithPath: root, isDirectory: true)
             .appendingPathComponent("logs/unified.jsonl")
-        guard let data = FileManager.default.contents(atPath: url.path) else {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= 64 * 1024 * 1024,
+              let data = try? Data(contentsOf: url) else {
+            if FileManager.default.fileExists(atPath: url.path) { throw AIUsageTokenReadError.readLimited }
             throw AIUsageTokenReadError.noData
         }
         let totals = Self.parseGrokUnifiedLog(
             data,
-            since: period.startDate(now: now)
+            since: period.startDate(now: now), until: now
         )
         guard totals.totalTokens > 0 else { throw AIUsageTokenReadError.noData }
         return AIUsageTokenSummary(
@@ -238,7 +318,7 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
         return nil
     }
 
-    static func parseGrokUnifiedLog(_ data: Data, since: Date) -> AIUsageTokenCounts {
+    static func parseGrokUnifiedLog(_ data: Data, since: Date, until: Date = .distantFuture) -> AIUsageTokenCounts {
         var totals = AIUsageTokenCounts.zero
         for line in data.split(separator: 0x0A) {
             guard line.range(of: Data("shell.turn.inference_done".utf8)) != nil,
@@ -246,7 +326,7 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
                   object["msg"] as? String == "shell.turn.inference_done",
                   let timestamp = object["ts"] as? String,
                   let date = parseDate(timestamp),
-                  date >= since,
+                  date >= since, date <= until,
                   let context = object["ctx"] as? [String: Any] else { continue }
             totals += AIUsageTokenCounts(
                 input: integer(context["prompt_tokens"]),
@@ -258,54 +338,43 @@ struct AIUsageLocalTokenReader: AIUsageLocalTokenReading {
         return totals
     }
 
-    private static func codexSessionFiles(
-        sessionsRoot: URL,
-        since: Date,
-        now: Date,
-        calendar: Calendar = .current
-    ) -> [URL] {
-        var urls: [URL] = []
-        var day = calendar.startOfDay(for: since)
-        let finalDay = calendar.startOfDay(for: now)
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-
-        while day <= finalDay {
-            formatter.dateFormat = "yyyy"
-            let year = formatter.string(from: day)
-            formatter.dateFormat = "MM"
-            let month = formatter.string(from: day)
-            formatter.dateFormat = "dd"
-            let date = formatter.string(from: day)
-            let directory = sessionsRoot
-                .appendingPathComponent(year, isDirectory: true)
-                .appendingPathComponent(month, isDirectory: true)
-                .appendingPathComponent(date, isDirectory: true)
-            if let contents = try? FileManager.default.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            ) {
-                urls.append(contentsOf: contents.filter { $0.pathExtension == "jsonl" })
+    static func parseCodexPeriod(_ data: Data, since: Date, until: Date) -> AIUsageTokenCounts {
+        var previous: AIUsageTokenCounts?
+        var totals = AIUsageTokenCounts.zero
+        for line in data.split(separator: 0x0A) {
+            guard line.range(of: Data("\"token_count\"".utf8)) != nil,
+                  let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  object["type"] as? String == "event_msg",
+                  let payload = object["payload"] as? [String: Any],
+                  payload["type"] as? String == "token_count",
+                  let info = payload["info"] as? [String: Any],
+                  let total = info["total_token_usage"] as? [String: Any] else { continue }
+            let current = counts(total)
+            defer { previous = current }
+            guard let timestamp = object["timestamp"] as? String,
+                  let date = parseDate(timestamp), date >= since, date <= until else { continue }
+            if let previous {
+                // Repeated cumulative events add nothing. A reset starts a new counter.
+                if current.input >= previous.input && current.output >= previous.output {
+                    totals += AIUsageTokenCounts(input: current.input - previous.input,
+                        cachedInput: max(0, current.cachedInput - previous.cachedInput),
+                        output: current.output - previous.output,
+                        reasoning: max(0, current.reasoning - previous.reasoning))
+                } else {
+                    totals += (info["last_token_usage"] as? [String: Any]).map(counts) ?? current
+                }
+            } else {
+                totals += (info["last_token_usage"] as? [String: Any]).map(counts) ?? current
             }
-            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
-            day = next
         }
-        return urls
+        return totals
     }
 
-    private static func tailData(url: URL, maximumBytes: Int) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        let offset = size > UInt64(maximumBytes) ? size - UInt64(maximumBytes) : 0
-        do {
-            try handle.seek(toOffset: offset)
-            return try handle.readToEnd()
-        } catch {
-            return nil
-        }
+    private static func counts(_ object: [String: Any]) -> AIUsageTokenCounts {
+        AIUsageTokenCounts(input: max(0, integer(object["input_tokens"])),
+            cachedInput: max(0, integer(object["cached_input_tokens"])),
+            output: max(0, integer(object["output_tokens"])),
+            reasoning: max(0, integer(object["reasoning_output_tokens"])))
     }
 
     private static func integer(_ value: Any?) -> Int {

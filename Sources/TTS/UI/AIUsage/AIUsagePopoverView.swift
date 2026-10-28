@@ -13,13 +13,16 @@ struct AIUsagePopoverView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var showsTokenOverview = false
     @State private var selectedProviderID: AIUsageProviderID?
 
     var body: some View {
         ZStack {
             glassBackground
 
-            if let selectedProviderID {
+            if showsTokenOverview {
+                AIUsageTokenOverviewView(tokenStore: tokenStore, onBack: { showsTokenOverview = false })
+            } else if let selectedProviderID {
                 AIUsageProviderDetailView(
                     providerID: selectedProviderID,
                     state: usageStore.states[selectedProviderID] ?? .empty,
@@ -60,6 +63,22 @@ struct AIUsagePopoverView: View {
     private var overview: some View {
         VStack(spacing: 0) {
             overviewHeader
+            Button {
+                showsTokenOverview = true
+            } label: {
+                HStack {
+                    Label("本机 Token 汇总", systemImage: "sum")
+                    Spacer()
+                    Text("查看统计").font(.caption)
+                    Image(systemName: "chevron.right")
+                }
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
 
             if screenRecordingController.isBlockingOtherCapture {
                 recordingStatusCard
@@ -950,6 +969,83 @@ private struct AIUsageMetricDetailRow: View {
     }
 }
 
+struct AIUsageTokenOverviewView: View {
+    @ObservedObject var tokenStore: AIUsageTokenStore
+    var onBack: () -> Void
+    @State private var period: AIUsageTokenPeriod = .day
+
+    private var summaries: [AIUsageTokenSummary] {
+        AIUsageProviderID.allCases.compactMap { tokenStore.state(providerID: $0, period: period).summary }
+    }
+    private var isLoading: Bool { tokenStore.refreshingPeriods.contains(period) }
+    private var didRead: Bool { tokenStore.completedPeriods.contains(period) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button(action: onBack) { Image(systemName: "chevron.left") }.buttonStyle(.plain)
+                Text("本机 Token 汇总").font(.headline)
+                Spacer()
+                if isLoading { ProgressView().controlSize(.small) }
+                Button("读取记录") { tokenStore.loadOverview(period: period) }
+                    .disabled(isLoading)
+            }
+            Picker("统计周期", selection: $period) {
+                ForEach(AIUsageTokenPeriod.allCases) { Text($0.displayName).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(didRead && !isLoading && !summaries.isEmpty ? summaries.reduce(0) { $0 + $1.totalTokens }.formatted() : "—")
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                        .textSelection(.enabled)
+                    Text("已统计小计 · 输入 + 输出")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("覆盖 \(summaries.count) / \(AIUsageProviderID.allCases.count) 个来源。只统计这台 Mac 保存的记录；缺失来源不按 0 计入。缓存输入和推理属于细分项，不重复相加。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    if didRead && !summaries.isEmpty {
+                        Text("输入 \(summaries.reduce(0) { $0 + $1.inputTokens }.formatted()) · 输出 \(summaries.reduce(0) { $0 + $1.outputTokens }.formatted())")
+                            .font(.caption.monospacedDigit())
+                        Text("其中缓存输入 \(summaries.reduce(0) { $0 + $1.cachedInputTokens }.formatted()) · 推理 \(summaries.reduce(0) { $0 + $1.reasoningTokens }.formatted())")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    ForEach(AIUsageProviderID.allCases) { id in
+                        providerRow(id)
+                    }
+                    Text("Codex 包含本机会话和本地归档，按事件时间计算增量；Grok CLI 读取本机统一日志。全部记录仅指仍保存在本机的记录。每次最多检查 20,000 个目录项，每个来源读取预算 64 MB；受限时显示不完整状态。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+        .frame(width: 420, height: 560)
+    }
+
+    private func providerRow(_ id: AIUsageProviderID) -> some View {
+        let state = tokenStore.state(providerID: id, period: period)
+        let supported = id == .codex || id == .grok
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                AIUsageProviderBrandIcon(providerID: id, size: 24)
+                Text(id.displayName).font(.caption.weight(.semibold))
+                Spacer()
+                Text(state.summary.map { $0.totalTokens.formatted() } ?? "—")
+                    .font(.caption.monospacedDigit())
+            }
+            Text(state.summary?.source ?? (supported ? (state.isLoading ? "正在读取…" : state.message ?? "尚未读取") : "未接入可靠的本地 Token 数据，本次未纳入合计"))
+                .font(.caption2).foregroundStyle(.secondary)
+            if let summary = state.summary {
+                ForEach(summary.limitations, id: \.self) { limitation in
+                    Text("部分记录未纳入：" + limitation).font(.caption2).foregroundStyle(.orange)
+                }
+            }
+        }
+        .padding(10)
+        .background(TTSVisualStyle.controlSurface, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 private struct AIUsageTokenSummaryView: View {
     var summary: AIUsageTokenSummary
 
@@ -986,6 +1082,9 @@ private struct AIUsageTokenSummaryView: View {
                 tokenValue("推理", value: summary.reasoningTokens)
             }
 
+            ForEach(summary.limitations, id: \.self) { limitation in
+                Text("部分记录未纳入：" + limitation).font(.caption2).foregroundStyle(.orange)
+            }
             Text("\(summary.source) · \(summary.updatedAt.formatted(date: .omitted, time: .shortened))")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
