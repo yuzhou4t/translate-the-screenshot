@@ -591,6 +591,25 @@ struct AIUsageTests {
         })
     }
 
+    @Test("Obsolete Cursor dollar cache is discarded without dropping other providers")
+    @MainActor func obsoleteCursorCacheMigration() throws {
+        let suite = "TTSTests.CursorCache.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snapshots = [
+            AIUsageSnapshot(providerID: .cursor,
+                metrics: [.amount(label: "套餐额度", remaining: 0, limit: 70, unit: "USD", resetsAt: nil, isUnlimited: false, warnsWhenLow: true)],
+                planName: nil, source: "Old cache", updatedAt: .now),
+            AIUsageSnapshot(providerID: .grok, metrics: [.quotaWindow(label: "周额度", remainingFraction: 0.5, resetsAt: nil)],
+                planName: nil, source: "Cache", updatedAt: .now),
+        ]
+        defaults.set(try JSONEncoder().encode(snapshots), forKey: "tts.aiUsage.snapshotCache.v2")
+        let store = AIUsageStore(settingsStore: AIUsageSettingsStore(userDefaults: defaults),
+            providerRegistry: FakeAIUsageProviderResolver(providers: [:]), userDefaults: defaults)
+        #expect(store.states[.cursor] == nil)
+        #expect(store.states[.grok]?.snapshot != nil)
+    }
+
     @Test("Settings preserve order and keep newly registered providers hidden")
     @MainActor
     func settingsOrdering() {

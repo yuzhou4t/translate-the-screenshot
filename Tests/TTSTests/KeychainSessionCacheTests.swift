@@ -1,10 +1,18 @@
 #if canImport(Testing)
 @testable import TTS
 import Foundation
+import Security
 import Testing
 
 @Suite("Keychain session cache")
 struct KeychainSessionCacheTests {
+    @Test func backgroundSafeStorageReadsExplicitlyDisableLegacyAuthorizationUI() {
+        let background = DesktopAIUsageCredentials.safeStorageQuery(appName: "Cursor", allowInteraction: false)
+        #expect(background[kSecUseAuthenticationUI as String] as? String == kSecUseAuthenticationUIFail as String)
+        let interactive = DesktopAIUsageCredentials.safeStorageQuery(appName: "Cursor", allowInteraction: true)
+        #expect(interactive[kSecUseAuthenticationUI as String] == nil)
+    }
+
     @Test @MainActor func repeatedSettingsAndTranslationReadsUseOneAuthorizedRead() throws {
         let suite = "TTSTests.KeychainSession.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

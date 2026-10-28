@@ -23,6 +23,10 @@ final class AIUsageStore: ObservableObject {
         if let data = userDefaults.data(forKey: snapshotCacheKey),
            let snapshots = try? JSONDecoder().decode([AIUsageSnapshot].self, from: data) {
             for snapshot in snapshots.prefix(AIUsageProviderID.allCases.count) {
+                // Earlier Cursor snapshots incorrectly treated the legacy dollar pool
+                // as the current quota. Do not show that value while awaiting refresh.
+                if snapshot.providerID == .cursor,
+                   snapshot.metrics.contains(where: { $0.label == "套餐额度" }) { continue }
                 cachedStates[snapshot.providerID] = AIUsageProviderViewState(
                     snapshot: snapshot,
                     failure: nil,

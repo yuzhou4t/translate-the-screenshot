@@ -88,22 +88,31 @@ enum DesktopAIUsageCredentials {
     }
 
     private static func decrypt(_ encoded: String, appName: String, allowInteraction: Bool) throws -> String {
-        let context = LAContext()
-        context.interactionNotAllowed = !allowInteraction
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "\(appName) Safe Storage",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            // Background polling must never open repeated system permission dialogs.
-            kSecUseAuthenticationContext as String: context,
-        ]
+        let query = safeStorageQuery(appName: appName, allowInteraction: allowInteraction)
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let password = result as? Data else {
             throw AIUsageFailure.authentication("无法读取 \(appName) 安全存储，请检查钥匙串访问权限后刷新。")
         }
         return try decryptSafeStorage(encoded, password: password)
+    }
+
+    static func safeStorageQuery(appName: String, allowInteraction: Bool) -> [String: Any] {
+        let context = LAContext()
+        context.interactionNotAllowed = !allowInteraction
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "\(appName) Safe Storage",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationContext as String: context,
+        ]
+        if !allowInteraction {
+            // Electron uses the legacy login keychain. LAContext alone does not
+            // suppress its authorization dialog; the legacy UI policy is also required.
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        }
+        return query
     }
 
     static func decryptSafeStorage(_ encoded: String, password: Data) throws -> String {
