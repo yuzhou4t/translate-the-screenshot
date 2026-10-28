@@ -13,6 +13,35 @@ struct KeychainSessionCacheTests {
         #expect(interactive[kSecUseAuthenticationUI as String] == nil)
     }
 
+    @Test func legacyInteractionGateRestoresPolicyAfterFailure() throws {
+        var original = DarwinBoolean(false)
+        #expect(SecKeychainGetUserInteractionAllowed(&original) == errSecSuccess)
+        #expect(throws: KeychainServiceError.self) {
+            try KeychainInteractionGate.perform(allowInteraction: false) {
+                var during = DarwinBoolean(true)
+                #expect(SecKeychainGetUserInteractionAllowed(&during) == errSecSuccess)
+                #expect(!during.boolValue)
+                throw KeychainServiceError.invalidData
+            }
+        }
+        var after = DarwinBoolean(false)
+        #expect(SecKeychainGetUserInteractionAllowed(&after) == errSecSuccess)
+        #expect(after.boolValue == original.boolValue)
+        if ProcessInfo.processInfo.environment["TTS_SAFE_STORAGE_NO_UI_LIVE"] == "1" {
+            for id in [AIUsageProviderID.grokBot, .cursor] {
+                let start = Date.now
+                do {
+                    _ = try DesktopAIUsageCredentials.accessToken(for: id)
+                    print("Background keychain verified: \(id.rawValue), authorized")
+                } catch let failure as AIUsageFailure {
+                    #expect(failure.category == .authentication)
+                    print("Background keychain verified: \(id.rawValue), authorization required without UI")
+                }
+                #expect(Date.now.timeIntervalSince(start) < 3)
+            }
+        }
+    }
+
     @Test @MainActor func repeatedSettingsAndTranslationReadsUseOneAuthorizedRead() throws {
         let suite = "TTSTests.KeychainSession.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

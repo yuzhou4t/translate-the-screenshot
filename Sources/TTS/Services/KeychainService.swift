@@ -48,7 +48,9 @@ final class KeychainService {
             kSecValueData as String: data
         ]
 
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let status = try KeychainInteractionGate.perform(allowInteraction: true) {
+            SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        }
         if status == errSecSuccess {
             sessionAPIKeys[account] = apiKey
             deleteCachedAPIKey(account: account)
@@ -58,7 +60,9 @@ final class KeychainService {
         if status == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
-            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            let addStatus = try KeychainInteractionGate.perform(allowInteraction: true) {
+                SecItemAdd(addQuery as CFDictionary, nil)
+            }
             guard addStatus == errSecSuccess else {
                 throw KeychainServiceError.unexpectedStatus(addStatus)
             }
@@ -94,7 +98,9 @@ final class KeychainService {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = try KeychainInteractionGate.perform(allowInteraction: true) {
+            SecItemCopyMatching(query as CFDictionary, &result)
+        }
         if status == errSecItemNotFound {
             guard let cached = cachedAPIKey(account: account),
                   !cached.isEmpty else {
@@ -128,7 +134,9 @@ final class KeychainService {
         }
         var query = baseQuery(account: account)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        return (try? KeychainInteractionGate.perform(allowInteraction: false) {
+            SecItemCopyMatching(query as CFDictionary, nil)
+        }) == errSecSuccess
     }
 
     func deleteAPIKey(for providerID: TranslationProviderID) throws {
@@ -139,7 +147,9 @@ final class KeychainService {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         sessionAPIKeys[account] = nil
-        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        let status = try KeychainInteractionGate.perform(allowInteraction: true) {
+            SecItemDelete(baseQuery(account: account) as CFDictionary)
+        }
         deleteCachedAPIKey(account: account)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainServiceError.unexpectedStatus(status)
@@ -164,5 +174,27 @@ final class KeychainService {
 
     private func cacheKey(account: String) -> String {
         cachePrefix + Data(account.utf8).base64EncodedString()
+    }
+}
+
+/// Legacy login-keychain items ignore the per-query UI policy. Serialize every
+/// TTS keychain call while temporarily suppressing interaction for background work.
+enum KeychainInteractionGate {
+    private static let lock = NSRecursiveLock()
+
+    static func perform<Value>(allowInteraction: Bool, _ operation: () throws -> Value) throws -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        var previous = DarwinBoolean(false)
+        let readStatus = SecKeychainGetUserInteractionAllowed(&previous)
+        guard readStatus == errSecSuccess else { throw KeychainServiceError.unexpectedStatus(readStatus) }
+        if !allowInteraction {
+            let status = SecKeychainSetUserInteractionAllowed(false)
+            guard status == errSecSuccess else { throw KeychainServiceError.unexpectedStatus(status) }
+        }
+        defer {
+            if !allowInteraction { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+        }
+        return try operation()
     }
 }

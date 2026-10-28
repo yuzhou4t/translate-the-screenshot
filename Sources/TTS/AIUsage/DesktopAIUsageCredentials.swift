@@ -90,8 +90,10 @@ enum DesktopAIUsageCredentials {
     private static func decrypt(_ encoded: String, appName: String, allowInteraction: Bool) throws -> String {
         let query = safeStorageQuery(appName: appName, allowInteraction: allowInteraction)
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let password = result as? Data else {
+        let status = try KeychainInteractionGate.perform(allowInteraction: allowInteraction) {
+            SecItemCopyMatching(query as CFDictionary, &result)
+        }
+        guard status == errSecSuccess, let password = result as? Data else {
             throw AIUsageFailure.authentication("无法读取 \(appName) 安全存储，请检查钥匙串访问权限后刷新。")
         }
         return try decryptSafeStorage(encoded, password: password)
