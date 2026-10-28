@@ -23,9 +23,16 @@ final class KeychainService {
     private let service = "tts.translation-providers"
     private let userDefaults: UserDefaults
     private let cachePrefix = "tts.localSecretCache."
+    private let sessionLock = NSRecursiveLock()
+    private var sessionAPIKeys: [String: String] = [:]
+    private let keychainReader: ((String) throws -> String?)?
 
-    init(userDefaults: UserDefaults = .standard) {
+    init(
+        userDefaults: UserDefaults = .standard,
+        keychainReader: ((String) throws -> String?)? = nil
+    ) {
         self.userDefaults = userDefaults
+        self.keychainReader = keychainReader
     }
 
     func saveAPIKey(_ apiKey: String, for providerID: TranslationProviderID) throws {
@@ -33,6 +40,8 @@ final class KeychainService {
     }
 
     func saveAPIKey(_ apiKey: String, account: String) throws {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
         let data = Data(apiKey.utf8)
         let query = baseQuery(account: account)
         let attributes: [String: Any] = [
@@ -41,6 +50,7 @@ final class KeychainService {
 
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess {
+            sessionAPIKeys[account] = apiKey
             deleteCachedAPIKey(account: account)
             return
         }
@@ -52,6 +62,7 @@ final class KeychainService {
             guard addStatus == errSecSuccess else {
                 throw KeychainServiceError.unexpectedStatus(addStatus)
             }
+            sessionAPIKeys[account] = apiKey
             deleteCachedAPIKey(account: account)
             return
         }
@@ -64,6 +75,20 @@ final class KeychainService {
     }
 
     func loadAPIKey(account: String) throws -> String? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let apiKey = sessionAPIKeys[account] { return apiKey }
+        let apiKey: String?
+        if let keychainReader {
+            apiKey = try keychainReader(account)
+        } else {
+            apiKey = try readStoredAPIKey(account: account)
+        }
+        if let apiKey { sessionAPIKeys[account] = apiKey }
+        return apiKey
+    }
+
+    private func readStoredAPIKey(account: String) throws -> String? {
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -95,6 +120,9 @@ final class KeychainService {
     }
 
     func containsAPIKey(account: String) -> Bool {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if sessionAPIKeys[account] != nil { return true }
         if cachedAPIKey(account: account)?.isEmpty == false {
             return true
         }
@@ -108,6 +136,9 @@ final class KeychainService {
     }
 
     func deleteAPIKey(account: String) throws {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        sessionAPIKeys[account] = nil
         let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
         deleteCachedAPIKey(account: account)
         guard status == errSecSuccess || status == errSecItemNotFound else {
