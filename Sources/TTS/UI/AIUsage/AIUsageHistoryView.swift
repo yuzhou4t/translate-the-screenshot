@@ -246,6 +246,7 @@ struct AIUsageHistoryView: View {
         }
         .background(HistoryStyle.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(HistoryStyle.border, lineWidth: 1))
+        .zIndex(1)
     }
 
     private func metric(_ title: String, value: String, note: String, id: String) -> some View {
@@ -400,6 +401,8 @@ private struct HistoryHeatmap: View {
     @Binding var selectedDay: String?
     @Environment(\.colorScheme) private var colorScheme
     @State private var gridWidth: CGFloat = 900
+    @State private var hoveredIndex: Int?
+    @State private var tooltipHeight: CGFloat = 240
 
     private var days: [Date] {
         let calendar = AIUsageHistoryView.calendar
@@ -461,23 +464,24 @@ private struct HistoryHeatmap: View {
                                     ForEach(0..<7, id: \.self) { row in
                                         let date = dates[week * 7 + row]
                                         let key = AIUsageHistoryView.dayKey(date)
-                                        let summary = daily[key]
-                                        RoundedRectangle(cornerRadius: 2).fill(color(date, summary: summary, maximum: maximum))
-                                            .frame(width: size, height: size)
-                                            .opacity(date > .now ? 0.3 : 1)
-                                            .overlay(RoundedRectangle(cornerRadius: 2).stroke(selectedDay == key ? Color.primary : .clear, lineWidth: 1.5))
-                                            .onTapGesture { if date <= .now { selectedDay = selectedDay == key ? nil : key } }
-                                            .help(key + " · " + AIUsageHistoryView.format(summary?.tokens ?? 0) + " tokens · " + (summary?.requests ?? 0).formatted() + " 次请求")
-                                            .accessibilityLabel(key + "，" + (summary?.tokens ?? 0).formatted() + " tokens")
+                                        dayCell(date: date, index: week * 7 + row, summary: daily[key], size: size, maximum: maximum)
                                     }
                                 }
                             }
                         }
                     }
                 }
+                .background(HistoryHeatmapPointer { point in
+                    let next = hoveredCell(point, dates: dates, size: size, pitch: pitch)
+                    if hoveredIndex != next { hoveredIndex = next }
+                })
+                .overlay(alignment: .topLeading) {
+                    hoverTooltip(dates: dates, geometry: geometry, size: size, pitch: pitch)
+                }
             }
             .frame(height: 37 + 7 * max(7, min(18, (gridWidth - 186) / 53)))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+            .zIndex(1)
             HStack(spacing: 4) {
                 Spacer()
                 Text("少").padding(.trailing, 3)
@@ -485,5 +489,175 @@ private struct HistoryHeatmap: View {
                 Text("多").padding(.leading, 3)
             }.font(.system(size: 9)).foregroundStyle(.secondary)
         }
+        .onDisappear { hoveredIndex = nil }
+    }
+
+    private func dayCell(date: Date, index: Int, summary: HistorySummary?, size: CGFloat, maximum: Double) -> some View {
+        let key = AIUsageHistoryView.dayKey(date)
+        let stroke: Color = selectedDay == key ? .primary : hoveredIndex == index ? .primary.opacity(0.5) : .clear
+        let description = "\(key)，\((summary?.tokens ?? 0).formatted()) tokens，\((summary?.requests ?? 0).formatted()) 次请求"
+        return RoundedRectangle(cornerRadius: 2).fill(color(date, summary: summary, maximum: maximum))
+            .frame(width: size, height: size)
+            .opacity(date > .now ? 0.3 : 1)
+            .overlay(RoundedRectangle(cornerRadius: 2).stroke(stroke, lineWidth: 1.5))
+            .onTapGesture { if date <= .now { selectedDay = selectedDay == key ? nil : key } }
+            .accessibilityLabel(description)
+    }
+
+    private func hoveredCell(_ point: CGPoint?, dates: [Date], size: CGFloat, pitch: CGFloat) -> Int? {
+        guard let point, point.x >= 30, point.y >= 19 else { return nil }
+        let column = Int((point.x - 30) / pitch)
+        let row = Int((point.y - 19) / pitch)
+        guard (0..<53).contains(column), (0..<7).contains(row),
+              (point.x - 30).truncatingRemainder(dividingBy: pitch) < size,
+              (point.y - 19).truncatingRemainder(dividingBy: pitch) < size else { return nil }
+        let index = column * 7 + row
+        return dates[index] <= .now ? index : nil
+    }
+
+    @ViewBuilder
+    private func hoverTooltip(dates: [Date], geometry: GeometryProxy, size: CGFloat, pitch: CGFloat) -> some View {
+        if let index = hoveredIndex {
+            let date = dates[index]
+            let key = AIUsageHistoryView.dayKey(date)
+            let x: CGFloat = 30 + CGFloat(index / 7) * pitch + size / 2
+            let y: CGFloat = 19 + CGFloat(index % 7) * pitch + size / 2
+            let left: CGFloat = min(max(0, x - 123), max(0, geometry.size.width - 246))
+            // Flip below when scrolling leaves too little room above the hovered date.
+            let below = geometry.frame(in: .global).minY + y < tooltipHeight + 70
+            let top: CGFloat = below ? y + size / 2 + 9 : y - size / 2 - tooltipHeight - 9
+            HistoryDayTooltip(date: date, records: records.filter { $0.day == key })
+                .frame(width: 246)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tooltipHeight = $0 }
+                .offset(x: left, y: top)
+                .allowsHitTesting(false)
+                .zIndex(1)
+        }
+    }
+}
+
+/// One tracking area for the grid keeps hover feedback independent of the cell tap gestures.
+private struct HistoryHeatmapPointer: NSViewRepresentable {
+    var onMove: (CGPoint?) -> Void
+
+    func makeNSView(context: Context) -> TrackingView {
+        let view = TrackingView()
+        view.onMove = onMove
+        return view
+    }
+
+    func updateNSView(_ nsView: TrackingView, context: Context) { nsView.onMove = onMove }
+
+    final class TrackingView: NSView {
+        var onMove: ((CGPoint?) -> Void)?
+        private var area: NSTrackingArea?
+        private var eventMonitor: Any?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.acceptsMouseMovedEvents = true
+            if window != nil {
+                // Keep feedback current during a pressed mouse button as well as normal movement.
+                eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown]) { [weak self] event in
+                    guard let self, event.window === self.window else { return event }
+                    let point = self.convert(event.locationInWindow, from: nil)
+                    self.onMove?(self.bounds.contains(point) ? point : nil)
+                    return event
+                }
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if let eventMonitor { NSEvent.removeMonitor(eventMonitor); self.eventMonitor = nil }
+            onMove?(nil)
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func updateTrackingAreas() {
+            if let area { removeTrackingArea(area) }
+            let next = NSTrackingArea(rect: .zero,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect, .enabledDuringMouseDrag],
+                owner: self, userInfo: nil)
+            addTrackingArea(next)
+            area = next
+            super.updateTrackingAreas()
+        }
+
+        override func mouseEntered(with event: NSEvent) { onMove?(convert(event.locationInWindow, from: nil)) }
+        override func mouseMoved(with event: NSEvent) { onMove?(convert(event.locationInWindow, from: nil)) }
+        override func mouseExited(with event: NSEvent) { onMove?(nil) }
+    }
+}
+
+private struct HistoryDayTooltip: View {
+    let date: Date
+    let records: [AIUsageHistoryRecord]
+    private var summary: HistorySummary { HistorySummary(records) }
+    private var weekday: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.timeZone = AIUsageHistoryView.calendar.timeZone
+        f.dateFormat = "EEEE"
+        return f.string(from: date)
+    }
+    private var cost: String {
+        guard let value = summary.cost, value > 0 || summary.missingPrices == 0 else { return "未计价" }
+        return AIUsageHistoryView.money(value)
+    }
+    private var topTools: [(name: String, tokens: Int64)] {
+        Dictionary(grouping: records, by: \.toolName).map { name, rows in
+            (name: name, tokens: rows.reduce(Int64(0)) { $0 + $1.totalTokens })
+        }.sorted { $0.tokens > $1.tokens }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(AIUsageHistoryView.dayKey(date)).font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text(weekday).foregroundStyle(.secondary).font(.system(size: 10))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(AIUsageHistoryView.format(summary.tokens)).font(.system(size: 23, weight: .semibold)).monospacedDigit()
+                Text("Tokens · 含缓存").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            VStack(spacing: 6) {
+                row("请求数", summary.requests.formatted())
+                row(summary.missingPrices > 0 ? "参考成本 · 已知部分" : "参考成本", cost)
+                row("新增输入 / 输出", AIUsageHistoryView.format(summary.input) + " / " + AIUsageHistoryView.format(summary.output))
+                row("缓存命中", AIUsageHistoryView.format(summary.cache) + String(format: "  (%.1f%%)", summary.cacheRate * 100))
+            }
+            if !topTools.isEmpty {
+                Rectangle().fill(HistoryStyle.border).frame(height: 0.5)
+                VStack(spacing: 5) {
+                    ForEach(Array(topTools.prefix(3)), id: \.name) { tool in
+                        row(tool.name, AIUsageHistoryView.format(tool.tokens))
+                    }
+                }
+            } else {
+                Text("当天暂无已导入记录").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            if summary.missing > 0 {
+                Text("另有 \(summary.missing.formatted()) 条记录未上报 Tokens")
+                    .font(.system(size: 9)).foregroundStyle(.secondary)
+            }
+            Text("点击日期查看下方明细").font(.system(size: 9)).foregroundStyle(.tertiary)
+        }
+        .padding(13)
+        .background(HistoryStyle.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(HistoryStyle.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text(value).monospacedDigit().lineLimit(1)
+        }.font(.system(size: 10))
     }
 }
