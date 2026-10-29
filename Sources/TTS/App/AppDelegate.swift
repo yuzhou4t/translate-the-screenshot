@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showStatusPopover()
         }
         services.aiUsageStore.start()
+        if CommandLine.arguments.contains("--show-usage-history") {
+            services.aiUsageHistoryWindowController.show()
+        }
         ScreenshotArtifactRetention.pruneExpiredOverlayArtifacts()
         scheduleTranslationWarmUp()
     }

@@ -1,0 +1,245 @@
+import AppKit
+import CryptoKit
+import Foundation
+import SQLite3
+
+struct AIUsageHistoryRecord: Codable, Sendable {
+    var day: String
+    var tool: String
+    var model: String
+    var requests: Int64
+    var inputTokens: Int64
+    var outputTokens: Int64
+    var cacheReadTokens: Int64
+    var cacheWriteTokens: Int64
+    var totalTokens: Int64
+    var missingTokenRows: Int64
+    var costUSD: Double? = nil
+    var missingCostRows: Int64? = nil
+
+    var toolName: String {
+        ["codex": "Codex", "agy": "Antigravity", "gemini": "Gemini CLI",
+         "grokbuild": "Grok Build", "grokBot": "Grok Bot", "cursor": "Cursor",
+         "claude": "Claude Code", "pi": "Pi", "opencode": "OpenCode"][tool] ?? tool
+    }
+}
+
+struct AIUsageHistorySnapshot: Codable, Sendable {
+    var version: Int
+    var sourceID: String
+    var label: String
+    var scope: String
+    var capturedAt: String
+    var records: [AIUsageHistoryRecord]
+
+    static func decode(_ data: Data) throws -> Self {
+        guard data.count <= 32 * 1024 * 1024 else { throw HistoryError.message("统计文件超过 32 MB。") }
+        let value = try JSONDecoder().decode(Self.self, from: data)
+        guard value.version == 1, ["device", "account"].contains(value.scope),
+              value.sourceID.hasPrefix(value.scope == "device" ? "cc-switch:" : "cursor-account:"),
+              value.sourceID.count <= 200, !value.label.isEmpty, value.label.count <= 120,
+              value.records.count <= 150_000, historyDate(value.capturedAt) != nil else {
+            throw HistoryError.message("无法识别统计文件格式；已有数据已保留。")
+        }
+        var keys = Set<String>()
+        var counters = [Int64](repeating: 0, count: 7)
+        for r in value.records {
+            guard r.day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+                  r.model.count <= 300, r.tool.count <= 100,
+                  [r.requests, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens,
+                   r.totalTokens, r.missingTokenRows].allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
+                  r.missingTokenRows <= r.requests,
+                  r.costUSD.map({ $0.isFinite && $0 >= 0 && $0 <= 1_000_000_000_000 }) ?? true,
+                  (r.missingCostRows ?? 0) >= 0, (r.missingCostRows ?? 0) <= r.requests,
+                  keys.insert("\(r.day)\u{0}\(r.tool)\u{0}\(r.model)").inserted else {
+                throw HistoryError.message("统计记录存在异常，未覆盖已有数据。")
+            }
+            let values = [r.requests, r.inputTokens, r.outputTokens, r.cacheReadTokens,
+                          r.cacheWriteTokens, r.totalTokens, r.missingTokenRows]
+            for i in counters.indices {
+                guard counters[i] + values[i] <= 1_000_000_000_000_000 else {
+                    throw HistoryError.message("统计总量超出支持范围，未覆盖已有数据。")
+                }
+                counters[i] += values[i]
+            }
+        }
+        return value
+    }
+}
+
+enum HistoryError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { if case .message(let value) = self { value } else { nil } }
+}
+
+func historyDate(_ string: String) -> Date? {
+    ISO8601DateFormatter().date(from: string)
+}
+
+enum CCSwitchHistoryReader {
+    static func read(database: URL, sqlURL: URL, sourceID: String, label: String) throws -> AIUsageHistorySnapshot {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            throw HistoryError.message("未找到可读取的 CC Switch 数据库，请先在 CC Switch 中同步用量。")
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 4000)
+        let sql = try String(contentsOf: sqlURL, encoding: .utf8)
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw HistoryError.message("CC Switch 数据格式不兼容；请使用支持用量统计的新版。")
+        }
+        defer { sqlite3_finalize(statement) }
+        // This SELECT (including both CTE branches) holds one SQLite read snapshot.
+        var records: [AIUsageHistoryRecord] = []
+        var status = sqlite3_step(statement)
+        while status == SQLITE_ROW {
+            guard records.count < 150_000 else { throw HistoryError.message("统计记录过多，已停止导入。") }
+            func text(_ i: Int32) -> String { sqlite3_column_text(statement, i).map { String(cString: $0) } ?? "" }
+            func n(_ i: Int32) -> Int64 { sqlite3_column_int64(statement, i) }
+            records.append(AIUsageHistoryRecord(day: text(0), tool: text(1), model: text(2), requests: n(3),
+                inputTokens: n(4), outputTokens: n(5), cacheReadTokens: n(6), cacheWriteTokens: n(7),
+                totalTokens: n(8), missingTokenRows: n(9), costUSD: sqlite3_column_double(statement, 10), missingCostRows: n(11)))
+            status = sqlite3_step(statement)
+        }
+        guard status == SQLITE_DONE else { throw HistoryError.message("CC Switch 正在更新或读取失败，旧数据已保留，请稍后重试。") }
+        return AIUsageHistorySnapshot(version: 1, sourceID: sourceID, label: label, scope: "device",
+            capturedAt: ISO8601DateFormatter().string(from: .now), records: records)
+    }
+
+    static var sqlURL: URL? {
+        Bundle.main.url(forResource: "cc-switch-usage", withExtension: "sql")
+    }
+}
+
+@MainActor
+final class AIUsageHistoryStore: ObservableObject {
+    @Published private(set) var snapshots: [AIUsageHistorySnapshot] = []
+    @Published private(set) var isImporting = false
+    @Published var message: String?
+    @Published private(set) var scheduleDescription = "尚未配置自动导入"
+    @Published private(set) var syncWarnings: [String] = []
+    let directory: URL
+
+    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TTS/UsageHistory")) {
+        self.directory = directory
+        reload()
+    }
+
+    var total: Int64 { snapshots.flatMap(\.records).reduce(0) { $0 + $1.totalTokens } }
+
+    func reload() {
+        scheduleDescription = "尚未配置自动导入"
+        syncWarnings = []
+        if let data = try? Data(contentsOf: directory.appendingPathComponent("sync-status.state")),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["enabled"] as? Bool == true {
+            scheduleDescription = (object["schedule"] as? String ?? "每月 15 日") + " · 错过后补跑"
+            let sources = object["sources"] as? [String: [String: Any]] ?? [:]
+            syncWarnings = sources.values.compactMap { $0["status"] as? String == "error" ? $0["message"] as? String : nil }.sorted()
+        }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: [.fileSizeKey]) else { return }
+        var newest: [String: AIUsageHistorySnapshot] = [:]
+        for file in files.filter({ $0.pathExtension == "json" }).prefix(32) {
+            do {
+                guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1024 * 1024 else { continue }
+                let snapshot = try AIUsageHistorySnapshot.decode(Data(contentsOf: file))
+                if let old = newest[snapshot.sourceID], historyDate(old.capturedAt)! >= historyDate(snapshot.capturedAt)! { continue }
+                newest[snapshot.sourceID] = snapshot
+            } catch { message = "有统计文件无法读取，其他来源仍可查看。" }
+        }
+        snapshots = newest.values.sorted { $0.label < $1.label }
+    }
+
+    func save(_ incoming: AIUsageHistorySnapshot) throws {
+        var snapshot = incoming
+        if let old = snapshots.first(where: { $0.sourceID == snapshot.sourceID }) {
+            if let first = snapshot.records.map(\.day).min(), let last = snapshot.records.map(\.day).max() {
+                snapshot.records += old.records.filter { $0.day < first || $0.day > last }
+            } else {
+                snapshot.records = old.records
+            }
+        }
+        let data = try JSONEncoder().encode(snapshot)
+        _ = try AIUsageHistorySnapshot.decode(data)
+        if let old = snapshots.first(where: { $0.sourceID == snapshot.sourceID }),
+           historyDate(old.capturedAt)! > historyDate(snapshot.capturedAt)! {
+            throw HistoryError.message("该文件早于已导入的记录，已保留较新的数据。")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = SHA256.hash(data: Data(snapshot.sourceID.utf8)).map { String(format: "%02x", $0) }.joined()
+        try data.write(to: directory.appendingPathComponent(name+".json"), options: .atomic)
+        reload()
+    }
+
+    func importLocal() async {
+        guard !isImporting else { return }
+        isImporting = true
+        defer { isImporting = false }
+        guard let sqlURL = CCSwitchHistoryReader.sqlURL else { message = "缺少 CC Switch 导入组件，请重新安装 TTS。"; return }
+        let database = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cc-switch/cc-switch.db")
+        do {
+            let identity = directory.appendingPathComponent("device-id.txt")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let deviceID: String
+            if let existing = try? String(contentsOf: identity, encoding: .utf8), !existing.isEmpty {
+                deviceID = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                deviceID = UUID().uuidString.lowercased()
+                try deviceID.write(to: identity, atomically: true, encoding: .utf8)
+            }
+            let sourceID = "cc-switch:" + deviceID
+            let snapshot = try await Task.detached(priority: .utility) {
+                try CCSwitchHistoryReader.read(database: database, sqlURL: sqlURL, sourceID: sourceID, label: "Mac")
+            }.value
+            try save(snapshot)
+            message = "Mac 用量已导入。重复导入会更新同一来源，不会累加两次。"
+        } catch { message = error.localizedDescription }
+    }
+
+    var syncConfigurationURL: URL { directory.deletingLastPathComponent().appendingPathComponent("UsageSync/config.json") }
+    var canSync: Bool { FileManager.default.fileExists(atPath: syncConfigurationURL.path) }
+
+    func syncAll() async {
+        guard !isImporting else { return }
+        isImporting = true
+        message = "正在同步 Mac、Windows 与 Cursor，可能需要一两分钟。"
+        defer { isImporting = false }
+        do {
+            let configURL = syncConfigurationURL
+            let config = try JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any]
+            guard let python = config?["python"] as? String else { throw HistoryError.message("请先配置自动导入。") }
+            let script = configURL.deletingLastPathComponent().appendingPathComponent("usage_history_sync.py")
+            let status = try await Task.detached(priority: .utility) {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: python)
+                process.arguments = [script.path, "--config", configURL.path, "--force"]
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                process.waitUntilExit()
+                return process.terminationStatus
+            }.value
+            reload()
+            message = status == 0 ? "同步完成。" : "部分来源未能更新，请查看下方提示；已有统计仍可查看。"
+        } catch { message = error.localizedDescription }
+    }
+
+    func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.message = "选择 Windows 或 Cursor 用量导出的 JSON 统计文件。"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1024 * 1024 else {
+                throw HistoryError.message("统计文件超过 32 MB。")
+            }
+            try save(AIUsageHistorySnapshot.decode(Data(contentsOf: url)))
+            message = "已导入统计文件。"
+        } catch { message = error.localizedDescription }
+    }
+}

@@ -219,6 +219,18 @@ struct AIUsagePopoverView: View {
                 Spacer()
 
                 Button {
+                    AppServices.shared.aiUsageHistoryWindowController.show()
+                } label: {
+                    Image(systemName: "chart.bar.xaxis")
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .ttsTintedControl(cornerRadius: 10)
+                .help("查看累计用量")
+                .accessibilityLabel("查看累计用量")
+
+                Button {
                     usageStore.refreshNow()
                 } label: {
                     Group {

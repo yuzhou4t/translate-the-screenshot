@@ -43,6 +43,7 @@ cp "${ROOT_DIR}/App/Resources/ProviderIcon-minimax.svg" "${APP_DIR}/Contents/Res
 cp "${ROOT_DIR}/App/Resources/ProviderIcon-antigravity.svg" "${APP_DIR}/Contents/Resources/ProviderIcon-antigravity.svg"
 cp "${ROOT_DIR}/App/Resources/ProviderIcons-NOTICE.txt" "${APP_DIR}/Contents/Resources/ProviderIcons-NOTICE.txt"
 cp "${ROOT_DIR}/App/Resources/CodexAccountSwitcher-NOTICE.txt" "${APP_DIR}/Contents/Resources/CodexAccountSwitcher-NOTICE.txt"
+cp "${ROOT_DIR}/App/Resources/cc-switch-usage.sql" "${APP_DIR}/Contents/Resources/cc-switch-usage.sql"
 
 sed \
   -e 's/$(DEVELOPMENT_LANGUAGE)/en/g' \
