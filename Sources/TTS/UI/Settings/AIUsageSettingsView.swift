@@ -92,7 +92,7 @@ struct AIUsageSettingsView: View {
 
                 SettingsInfoRow(
                     title: "Cursor",
-                    message: "读取 Cursor 当前登录账号的套餐额度和按量付费上限。按量付费上限是消费预算，不代表免费余额；此处不提供本地 Token 估算。",
+                    message: "读取 Cursor 当前登录账号的套餐额度和按量付费上限。按量付费上限是消费预算，不代表免费余额。",
                     systemImage: AIUsageProviderID.cursor.systemImage
                 )
 
@@ -100,17 +100,10 @@ struct AIUsageSettingsView: View {
                     ForEach([AIUsageProviderID.grokBot, .cursor]) { id in
                         Button("连接 \(id.displayName)") {
                             Task {
-                                do {
-                                    _ = try await Task.detached(priority: .utility) {
-                                        try DesktopAIUsageCredentials.accessToken(for: id, allowInteraction: true)
-                                    }.value
-                                    desktopConnectionMessage = "\(id.displayName) 登录状态已连接。"
-                                    viewModel.refreshNow()
-                                } catch let failure as AIUsageFailure {
-                                    desktopConnectionMessage = failure.message
-                                } catch {
-                                    desktopConnectionMessage = "暂时无法读取登录状态。"
-                                }
+                                let connected = await viewModel.connectDesktopProvider(id)
+                                desktopConnectionMessage = connected
+                                    ? "\(id.displayName) 已连接，额度已刷新。"
+                                    : "连接未完成，请查看该服务的额度详情提示。"
                             }
                         }
                         .buttonStyle(TTSSecondaryButtonStyle())
@@ -198,7 +191,7 @@ struct AIUsageSettingsView: View {
             SettingsSectionCard(title: "数据边界", systemImage: "hand.raised.fill") {
                 SettingsInfoRow(
                     title: "不合并不同单位",
-                    message: "5 小时、周额度、Token 与货币余额分别展示；顶部只汇总正常、需关注和未配置状态。",
+                    message: "各服务商窗口额度与货币余额分别展示；顶部只汇总正常、需关注和未配置状态。",
                     systemImage: "rectangle.3.group"
                 )
                 SettingsInfoRow(
@@ -384,6 +377,10 @@ final class AIUsageSettingsViewModel: ObservableObject {
             statusMessage = error.localizedDescription
             statusIsError = true
         }
+    }
+
+    func connectDesktopProvider(_ id: AIUsageProviderID) async -> Bool {
+        await usageStore.connectDesktopProvider(id)
     }
 
     func refreshNow() {

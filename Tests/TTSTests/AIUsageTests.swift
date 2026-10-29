@@ -214,39 +214,6 @@ struct AIUsageTests {
         }
     }
 
-    @Test("Codex local token reader uses the final cumulative count")
-    func codexLocalTokenParsing() throws {
-        let jsonl = #"""
-        {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":25,"output_tokens":10,"reasoning_output_tokens":4}}}}
-        {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":240,"cached_input_tokens":80,"output_tokens":60,"reasoning_output_tokens":18}}}}
-        """#
-
-        let counts = try #require(AIUsageLocalTokenReader.parseCodexSessionTail(Data(jsonl.utf8)))
-
-        #expect(counts.input == 240)
-        #expect(counts.cachedInput == 80)
-        #expect(counts.output == 60)
-        #expect(counts.reasoning == 18)
-    }
-
-    @Test("Grok local token reader filters by period and counts cached input")
-    func grokLocalTokenParsing() {
-        let jsonl = #"""
-        {"ts":"2026-08-18T10:00:00.000Z","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":100,"cached_prompt_tokens":40,"completion_tokens":20,"reasoning_tokens":8}}
-        {"ts":"2026-08-20T10:00:00.000Z","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":300,"cached_prompt_tokens":120,"completion_tokens":50,"reasoning_tokens":15}}
-        """#
-
-        let counts = AIUsageLocalTokenReader.parseGrokUnifiedLog(
-            Data(jsonl.utf8),
-            since: ISO8601DateFormatter().date(from: "2026-08-20T00:00:00Z")!
-        )
-
-        #expect(counts.input == 300)
-        #expect(counts.cachedInput == 120)
-        #expect(counts.output == 50)
-        #expect(counts.reasoning == 15)
-    }
-
     @Test("Grok live acceptance uses the installed CLI login when explicitly enabled")
     func grokLiveAcceptance() async throws {
         guard ProcessInfo.processInfo.environment["TTS_GROK_LIVE"] == "1",
@@ -377,7 +344,6 @@ struct AIUsageTests {
         )
         let rootView = AIUsagePopoverView(
             usageStore: usageStore,
-            tokenStore: AIUsageTokenStore(),
             settingsStore: settingsStore,
             codexAccountSwitcherStore: CodexAccountSwitcherStore(),
             screenRecordingController: ScreenRecordingController(
@@ -418,8 +384,7 @@ struct AIUsageTests {
                 AIUsageProviderDetailView(
                     providerID: .grok,
                     state: grokState,
-                    tokenStore: AIUsageTokenStore(),
-                    codexAccountSwitcherStore: CodexAccountSwitcherStore(),
+                            codexAccountSwitcherStore: CodexAccountSwitcherStore(),
                     onBack: {},
                     onRefresh: {}
                 )
@@ -608,6 +573,27 @@ struct AIUsageTests {
             providerRegistry: FakeAIUsageProviderResolver(providers: [:]), userDefaults: defaults)
         #expect(store.states[.cursor] == nil)
         #expect(store.states[.grok]?.snapshot != nil)
+    }
+
+    @Test("A previous background failure cannot overwrite a newly connected Cursor snapshot")
+    @MainActor func cursorReconnectWinsOverOlderRefresh() async throws {
+        let suite = "TTSTests.CursorReconnect.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.cursor])
+        let gate = CursorRefreshRaceGate()
+        let resolver = FakeAIUsageProviderResolver(providers: [
+            .cursor: FakeAIUsageProvider(id: .cursor) { try await gate.fetch() },
+        ])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        let oldRefresh = Task { await store.refreshAll() }
+        await gate.waitForFirstRequest()
+        await store.refreshProvider(.cursor)
+        await gate.releaseFirstRequest()
+        await oldRefresh.value
+        #expect(store.states[.cursor]?.failure == nil)
+        #expect(store.states[.cursor]?.snapshot?.metrics.first?.remainingFraction == 0.7)
     }
 
     @Test("Settings preserve order and keep newly registered providers hidden")
@@ -1279,5 +1265,30 @@ private final class FakeAIUsageProviderResolver: AIUsageProviderResolving {
         }
         return provider
     }
+}
+private actor CursorRefreshRaceGate {
+    private var calls = 0
+    private var first: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func fetch() async throws -> AIUsageSnapshot {
+        calls += 1
+        if calls == 1 {
+            await withCheckedContinuation { continuation in
+                first = continuation
+                waiter?.resume()
+                waiter = nil
+            }
+            throw AIUsageFailure.authentication("Old background failure")
+        }
+        return AIUsageSnapshot(providerID: .cursor,
+            metrics: [.quotaWindow(label: "Cursor 模型", remainingFraction: 0.7, resetsAt: nil)],
+            planName: nil, source: "Connected", updatedAt: .now)
+    }
+    func waitForFirstRequest() async {
+        if first != nil { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+    func releaseFirstRequest() { first?.resume(); first = nil }
 }
 #endif

@@ -87,7 +87,6 @@
 		200000000000000000000054 /* ProviderIcon-minimax.svg in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000054 /* ProviderIcon-minimax.svg */; };
 		200000000000000000000055 /* ProviderIcon-antigravity.svg in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000055 /* ProviderIcon-antigravity.svg */; };
 		200000000000000000000056 /* ProviderIcons-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000056 /* ProviderIcons-NOTICE.txt */; };
-		200000000000000000000057 /* AIUsageTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000057 /* AIUsageTokenStore.swift */; };
 		200000000000000000000058 /* TranslationOutputValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000058 /* TranslationOutputValidator.swift */; };
 		200000000000000000000059 /* CodexSubscriptionProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000059 /* CodexSubscriptionProvider.swift */; };
 		20000000000000000000005A /* ScreenRecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000005A /* ScreenRecordingController.swift */; };
@@ -207,7 +206,6 @@
 		100000000000000000000054 /* ProviderIcon-minimax.svg */ = {isa = PBXFileReference; lastKnownFileType = image.svg; path = App/Resources/ProviderIcon-minimax.svg; sourceTree = SOURCE_ROOT; };
 		100000000000000000000055 /* ProviderIcon-antigravity.svg */ = {isa = PBXFileReference; lastKnownFileType = image.svg; path = App/Resources/ProviderIcon-antigravity.svg; sourceTree = SOURCE_ROOT; };
 		100000000000000000000056 /* ProviderIcons-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = App/Resources/ProviderIcons-NOTICE.txt; sourceTree = SOURCE_ROOT; };
-		100000000000000000000057 /* AIUsageTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageTokenStore.swift; sourceTree = "<group>"; };
 		100000000000000000000058 /* TranslationOutputValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/TranslationOutputValidator.swift; sourceTree = "<group>"; };
 		100000000000000000000059 /* CodexSubscriptionProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/CodexSubscriptionProvider.swift; sourceTree = "<group>"; };
 		10000000000000000000005A /* ScreenRecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenRecording/ScreenRecordingController.swift; sourceTree = "<group>"; };
@@ -314,7 +312,6 @@
 				100000000000000000000049 /* AIUsageProviders.swift */,
 				10000000000000000000004A /* AIUsageProviderRegistry.swift */,
 				10000000000000000000004B /* AIUsageStore.swift */,
-				100000000000000000000057 /* AIUsageTokenStore.swift */,
 				100000000000000000000061 /* CodexAccountSwitching.swift */,
 				10000000000000000000004F /* AntiGravityUsageProvider.swift */,
 				100000000000000000000001 /* AppDelegate.swift */,
@@ -502,7 +499,6 @@
 				200000000000000000000049 /* AIUsageProviders.swift in Sources */,
 				20000000000000000000004A /* AIUsageProviderRegistry.swift in Sources */,
 				20000000000000000000004B /* AIUsageStore.swift in Sources */,
-				200000000000000000000057 /* AIUsageTokenStore.swift in Sources */,
 				200000000000000000000061 /* CodexAccountSwitching.swift in Sources */,
 				20000000000000000000004F /* AntiGravityUsageProvider.swift in Sources */,
 				200000000000000000000001 /* AppDelegate.swift in Sources */,

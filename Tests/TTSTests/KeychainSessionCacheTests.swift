@@ -42,6 +42,28 @@ struct KeychainSessionCacheTests {
         }
     }
 
+    @Test func desktopConnectionIsReusedUntilTheSourceLoginChanges() throws {
+        let cache = DesktopCredentialSessionCache()
+        var reads = 0
+        let loader = { reads += 1; return "fixture-token" }
+        #expect(try cache.token(for: .cursor, storedBlob: "login-a", forceReload: true, load: loader) == "fixture-token")
+        #expect(try cache.token(for: .cursor, storedBlob: "login-a", load: loader) == "fixture-token")
+        #expect(reads == 1)
+        #expect(throws: AIUsageFailure.self) {
+            try cache.token(for: .cursor, storedBlob: "login-b") {
+                reads += 1
+                throw AIUsageFailure.authentication("Permission needed")
+            }
+        }
+        #expect(reads == 2)
+        #expect(try cache.token(for: .cursor, storedBlob: "login-b", load: loader) == "fixture-token")
+        #expect(reads == 3)
+        _ = try cache.token(for: .cursor, storedBlob: "login-b", forceReload: true, load: loader)
+        #expect(reads == 4)
+        _ = try cache.token(for: .grokBot, storedBlob: "login-b", load: loader)
+        #expect(reads == 5)
+    }
+
     @Test @MainActor func repeatedSettingsAndTranslationReadsUseOneAuthorizedRead() throws {
         let suite = "TTSTests.KeychainSession.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

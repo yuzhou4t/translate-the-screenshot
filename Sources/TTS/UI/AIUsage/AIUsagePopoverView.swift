@@ -2,7 +2,6 @@ import SwiftUI
 
 struct AIUsagePopoverView: View {
     @ObservedObject var usageStore: AIUsageStore
-    @ObservedObject var tokenStore: AIUsageTokenStore
     @ObservedObject var settingsStore: AIUsageSettingsStore
     @ObservedObject var codexAccountSwitcherStore: CodexAccountSwitcherStore
     @ObservedObject var screenRecordingController: ScreenRecordingController
@@ -13,23 +12,20 @@ struct AIUsagePopoverView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var showsTokenOverview = false
     @State private var selectedProviderID: AIUsageProviderID?
 
     var body: some View {
         ZStack {
             glassBackground
 
-            if showsTokenOverview {
-                AIUsageTokenOverviewView(tokenStore: tokenStore, onBack: { showsTokenOverview = false })
-            } else if let selectedProviderID {
+            if let selectedProviderID {
                 AIUsageProviderDetailView(
                     providerID: selectedProviderID,
                     state: usageStore.states[selectedProviderID] ?? .empty,
-                    tokenStore: tokenStore,
                     codexAccountSwitcherStore: codexAccountSwitcherStore,
                     onBack: { navigate(to: nil) },
-                    onRefresh: { usageStore.refreshNow() }
+                    onRefresh: { usageStore.refreshNow() },
+                    onConnect: { Task { await usageStore.connectDesktopProvider(selectedProviderID) } }
                 )
                 .transition(detailTransition)
             } else {
@@ -63,23 +59,6 @@ struct AIUsagePopoverView: View {
     private var overview: some View {
         VStack(spacing: 0) {
             overviewHeader
-            Button {
-                showsTokenOverview = true
-            } label: {
-                HStack {
-                    Label("本机 Token 汇总", systemImage: "sum")
-                    Spacer()
-                    Text("查看统计").font(.caption)
-                    Image(systemName: "chevron.right")
-                }
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
-
             if screenRecordingController.isBlockingOtherCapture {
                 recordingStatusCard
                     .padding(.horizontal, 12)
@@ -533,7 +512,7 @@ private struct AIUsageProviderRow: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityHint("打开额度和本地 Token 详情")
+        .accessibilityHint("打开额度详情")
     }
 }
 
@@ -611,12 +590,11 @@ private struct AIUsageCompactStateLabel: View {
 struct AIUsageProviderDetailView: View {
     var providerID: AIUsageProviderID
     var state: AIUsageProviderViewState
-    @ObservedObject var tokenStore: AIUsageTokenStore
     @ObservedObject var codexAccountSwitcherStore: CodexAccountSwitcherStore
     var onBack: () -> Void
     var onRefresh: () -> Void
+    var onConnect: (() -> Void)? = nil
 
-    @State private var selectedPeriod: AIUsageTokenPeriod = .day
     @State private var pendingAccount: CodexAccountProfile?
 
     var body: some View {
@@ -629,7 +607,6 @@ struct AIUsageProviderDetailView: View {
                         codexAccountSection
                     }
                     quotaSection
-                    tokenSection
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 14)
@@ -867,78 +844,19 @@ struct AIUsageProviderDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(TTSVisualStyle.glassOverlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-        }
-    }
-
-    @ViewBuilder
-    private var tokenSection: some View {
-        if providerID == .grokBot || providerID == .cursor {
-            Text("此服务暂未接入可靠的本地 Token 统计。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        } else {
-            supportedTokenSection
-        }
-    }
-
-    private var supportedTokenSection: some View {
-        let tokenState = tokenStore.state(providerID: providerID, period: selectedPeriod)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("本地 Token", systemImage: "sum")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("按需读取，不后台扫描")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            Picker("统计周期", selection: $selectedPeriod) {
-                ForEach(AIUsageTokenPeriod.allCases) { period in
-                    Text(period.displayName).tag(period)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            if let summary = tokenState.summary {
-                AIUsageTokenSummaryView(summary: summary)
-            } else if tokenState.isLoading {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("正在读取本地记录…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(TTSVisualStyle.glassOverlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(tokenState.message ?? "只读取本机已有的 Codex 或 Grok 日志，不上传内容，也不影响额度刷新。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button {
-                        tokenStore.load(providerID: providerID, period: selectedPeriod)
-                    } label: {
-                        Label("读取本地统计", systemImage: "doc.text.magnifyingglass")
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                    }
+            if state.failure?.category == .authentication,
+               providerID == .cursor || providerID == .grokBot {
+                Button("连接 \(providerID.displayName)") { onConnect?() }
                     .buttonStyle(TTSSecondaryButtonStyle())
-                }
-                .padding(11)
-                .background(TTSVisualStyle.glassOverlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(TTSVisualStyle.subtleBorder, lineWidth: 1)
-                }
+                    .disabled(state.isRefreshing || onConnect == nil)
+                Text("连接时才请求系统授权。确认来源后选择“始终允许”，后续刷新复用该授权。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
+
+
 }
 
 private struct AIUsageMetricDetailRow: View {
@@ -966,149 +884,6 @@ private struct AIUsageMetricDetailRow: View {
             }
         }
         .padding(.vertical, 10)
-    }
-}
-
-struct AIUsageTokenOverviewView: View {
-    @ObservedObject var tokenStore: AIUsageTokenStore
-    var onBack: () -> Void
-    @State private var period: AIUsageTokenPeriod = .day
-
-    private var summaries: [AIUsageTokenSummary] {
-        AIUsageProviderID.allCases.compactMap { tokenStore.state(providerID: $0, period: period).summary }
-    }
-    private var isLoading: Bool { tokenStore.refreshingPeriods.contains(period) }
-    private var didRead: Bool { tokenStore.completedPeriods.contains(period) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Button(action: onBack) { Image(systemName: "chevron.left") }.buttonStyle(.plain)
-                Text("本机 Token 汇总").font(.headline)
-                Spacer()
-                if isLoading { ProgressView().controlSize(.small) }
-                Button("读取记录") { tokenStore.loadOverview(period: period) }
-                    .disabled(isLoading)
-            }
-            Picker("统计周期", selection: $period) {
-                ForEach(AIUsageTokenPeriod.allCases) { Text($0.displayName).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(didRead && !isLoading && !summaries.isEmpty ? summaries.reduce(0) { $0 + $1.totalTokens }.formatted() : "—")
-                        .font(.system(size: 28, weight: .semibold, design: .rounded))
-                        .textSelection(.enabled)
-                    Text("已统计小计 · 输入 + 输出")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("覆盖 \(summaries.count) / \(AIUsageProviderID.allCases.count) 个来源。只统计这台 Mac 保存的记录；缺失来源不按 0 计入。缓存输入和推理属于细分项，不重复相加。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    if didRead && !summaries.isEmpty {
-                        Text("输入 \(summaries.reduce(0) { $0 + $1.inputTokens }.formatted()) · 输出 \(summaries.reduce(0) { $0 + $1.outputTokens }.formatted())")
-                            .font(.caption.monospacedDigit())
-                        Text("其中缓存输入 \(summaries.reduce(0) { $0 + $1.cachedInputTokens }.formatted()) · 推理 \(summaries.reduce(0) { $0 + $1.reasoningTokens }.formatted())")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    ForEach(AIUsageProviderID.allCases) { id in
-                        providerRow(id)
-                    }
-                    Text("Codex 包含本机会话和本地归档，按事件时间计算增量；Grok CLI 读取本机统一日志。全部记录仅指仍保存在本机的记录。每次最多检查 20,000 个目录项，每个来源读取预算 64 MB；受限时显示不完整状态。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(16)
-        .frame(width: 420, height: 560)
-    }
-
-    private func providerRow(_ id: AIUsageProviderID) -> some View {
-        let state = tokenStore.state(providerID: id, period: period)
-        let supported = id == .codex || id == .grok
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                AIUsageProviderBrandIcon(providerID: id, size: 24)
-                Text(id.displayName).font(.caption.weight(.semibold))
-                Spacer()
-                Text(state.summary.map { $0.totalTokens.formatted() } ?? "—")
-                    .font(.caption.monospacedDigit())
-            }
-            Text(state.summary?.source ?? (supported ? (state.isLoading ? "正在读取…" : state.message ?? "尚未读取") : "未接入可靠的本地 Token 数据，本次未纳入合计"))
-                .font(.caption2).foregroundStyle(.secondary)
-            if let summary = state.summary {
-                ForEach(summary.limitations, id: \.self) { limitation in
-                    Text("部分记录未纳入：" + limitation).font(.caption2).foregroundStyle(.orange)
-                }
-            }
-        }
-        .padding(10)
-        .background(TTSVisualStyle.controlSurface, in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-private struct AIUsageTokenSummaryView: View {
-    var summary: AIUsageTokenSummary
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 7),
-        GridItem(.flexible(), spacing: 7),
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(summary.totalTokens.compactTokenText)
-                        .font(.system(size: 26, weight: .semibold, design: .rounded))
-                    Text("总 Token")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(summary.cacheHitFraction.map { "\(Int(($0 * 100).rounded()))%" } ?? "—")
-                        .font(.system(size: 19, weight: .semibold, design: .rounded))
-                        .foregroundStyle(TTSVisualStyle.accentStrong)
-                    Text("缓存命中")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            LazyVGrid(columns: columns, spacing: 7) {
-                tokenValue("输入", value: summary.inputTokens)
-                tokenValue("缓存输入", value: summary.cachedInputTokens)
-                tokenValue("输出", value: summary.outputTokens)
-                tokenValue("推理", value: summary.reasoningTokens)
-            }
-
-            ForEach(summary.limitations, id: \.self) { limitation in
-                Text("部分记录未纳入：" + limitation).font(.caption2).foregroundStyle(.orange)
-            }
-            Text("\(summary.source) · \(summary.updatedAt.formatted(date: .omitted, time: .shortened))")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-        }
-        .padding(12)
-        .background(TTSVisualStyle.glassOverlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(TTSVisualStyle.subtleBorder, lineWidth: 1)
-        }
-    }
-
-    private func tokenValue(_ label: String, value: Int) -> some View {
-        HStack {
-            Text(label)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value.compactTokenText)
-                .fontWeight(.semibold)
-        }
-        .font(.caption2)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(TTSVisualStyle.controlSurface.opacity(0.62), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -1164,18 +939,5 @@ private extension AIUsageMetric {
             guard let paid, let granted else { return nil }
             return "充值 \(currency.uppercased()) \(paid.formatted(.number.precision(.fractionLength(2)))) · 赠送 \(currency.uppercased()) \(granted.formatted(.number.precision(.fractionLength(2))))"
         }
-    }
-}
-
-private extension Int {
-    var compactTokenText: String {
-        let value = Double(self)
-        if self >= 1_000_000 {
-            return "\((value / 1_000_000).formatted(.number.precision(.fractionLength(0...2))))M"
-        }
-        if self >= 1_000 {
-            return "\((value / 1_000).formatted(.number.precision(.fractionLength(0...1))))K"
-        }
-        return formatted()
     }
 }

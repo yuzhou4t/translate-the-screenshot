@@ -10,6 +10,8 @@ final class AIUsageStore: ObservableObject {
     private let userDefaults: UserDefaults
     private let snapshotCacheKey = "tts.aiUsage.snapshotCache.v2"
     private var refreshLoop: Task<Void, Never>?
+    private var requestVersions: [AIUsageProviderID: Int] = [:]
+    private var connectingProviders: Set<AIUsageProviderID> = []
 
     init(
         settingsStore: AIUsageSettingsStore,
@@ -114,16 +116,18 @@ final class AIUsageStore: ObservableObject {
 
     func refreshAll() async {
         guard !isRefreshing else { return }
-        let ids = visibleProviderIDs
+        let ids = visibleProviderIDs.filter { !connectingProviders.contains($0) }
         guard !ids.isEmpty else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
-        var providers: [(AIUsageProviderID, any AIUsageProvider)] = []
+        var providers: [(AIUsageProviderID, Int, any AIUsageProvider)] = []
         for id in ids {
+            requestVersions[id, default: 0] += 1
+            let version = requestVersions[id]!
             do {
                 let provider = try providerRegistry.makeProvider(for: id)
-                providers.append((id, provider))
+                providers.append((id, version, provider))
                 var state = states[id] ?? .empty
                 state.isRefreshing = true
                 state.failure = nil
@@ -135,22 +139,23 @@ final class AIUsageStore: ObservableObject {
             }
         }
 
-        await withTaskGroup(of: (AIUsageProviderID, Result<AIUsageSnapshot, AIUsageFailure>).self) { group in
-            for (id, provider) in providers {
+        await withTaskGroup(of: (AIUsageProviderID, Int, Result<AIUsageSnapshot, AIUsageFailure>).self) { group in
+            for (id, version, provider) in providers {
                 group.addTask {
                     do {
-                        return (id, .success(try await provider.fetchUsage()))
+                        return (id, version, .success(try await provider.fetchUsage()))
                     } catch let failure as AIUsageFailure {
-                        return (id, .failure(failure))
+                        return (id, version, .failure(failure))
                     } catch is CancellationError {
-                        return (id, .failure(.unavailable("刷新已取消。")))
+                        return (id, version, .failure(.unavailable("刷新已取消。")))
                     } catch {
-                        return (id, .failure(.unavailable("暂时无法读取该服务商额度。")))
+                        return (id, version, .failure(.unavailable("暂时无法读取该服务商额度。")))
                     }
                 }
             }
 
-            for await (id, result) in group {
+            for await (id, version, result) in group {
+                guard requestVersions[id] == version else { continue }
                 switch result {
                 case .success(let snapshot):
                     states[id] = AIUsageProviderViewState(
@@ -163,6 +168,47 @@ final class AIUsageStore: ObservableObject {
                     applyFailure(failure, to: id)
                 }
             }
+        }
+        persistSnapshots()
+    }
+
+    @discardableResult
+    func connectDesktopProvider(_ id: AIUsageProviderID) async -> Bool {
+        guard id == .cursor || id == .grokBot, !connectingProviders.contains(id) else { return false }
+        connectingProviders.insert(id)
+        requestVersions[id, default: 0] += 1
+        defer { connectingProviders.remove(id) }
+        var state = states[id] ?? .empty
+        state.isRefreshing = true
+        state.failure = nil
+        states[id] = state
+        do {
+            _ = try await Task.detached(priority: .utility) {
+                try DesktopAIUsageCredentials.accessToken(for: id, allowInteraction: true)
+            }.value
+            await refreshProvider(id)
+            return states[id]?.failure == nil && states[id]?.snapshot != nil
+        } catch let failure as AIUsageFailure {
+            applyFailure(failure, to: id)
+        } catch {
+            applyFailure(.unavailable("暂时无法连接 \(id.displayName)。"), to: id)
+        }
+        return false
+    }
+
+    func refreshProvider(_ id: AIUsageProviderID) async {
+        requestVersions[id, default: 0] += 1
+        let version = requestVersions[id]!
+        do {
+            let snapshot = try await providerRegistry.makeProvider(for: id).fetchUsage()
+            guard requestVersions[id] == version else { return }
+            states[id] = AIUsageProviderViewState(snapshot: snapshot, failure: nil, isRefreshing: false, lastAttemptAt: .now)
+        } catch let failure as AIUsageFailure {
+            guard requestVersions[id] == version else { return }
+            applyFailure(failure, to: id)
+        } catch {
+            guard requestVersions[id] == version else { return }
+            applyFailure(.unavailable("暂时无法读取该服务商额度。"), to: id)
         }
         persistSnapshots()
     }

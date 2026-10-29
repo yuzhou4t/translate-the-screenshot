@@ -95,7 +95,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         popoverController = AIUsagePopoverController(
             usageStore: services.aiUsageStore,
-            tokenStore: services.aiUsageTokenStore,
             settingsStore: services.aiUsageSettingsStore,
             codexAccountSwitcherStore: services.codexAccountSwitcherStore,
             screenRecordingController: services.screenRecordingController,

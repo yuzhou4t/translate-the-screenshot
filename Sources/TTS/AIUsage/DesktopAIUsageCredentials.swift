@@ -6,6 +6,7 @@ import SQLite3
 
 /// Reads only the active account's credentials. Never modifies the source apps' stores.
 enum DesktopAIUsageCredentials {
+    private static let sessionCache = DesktopCredentialSessionCache()
     static func supportDirectory(_ id: AIUsageProviderID) -> URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support")
@@ -32,18 +33,20 @@ enum DesktopAIUsageCredentials {
         } else {
             stored = try cursorValue(key: "cursorAuth/accessToken")
         }
-        let token: String
-        if stored.hasPrefix("cursor-safe-storage:v1:") {
-            token = try decrypt(String(stored.dropFirst("cursor-safe-storage:v1:".count)), appName: name, allowInteraction: allowInteraction)
-        } else if id == .grokBot {
-            token = try decrypt(stored, appName: name, allowInteraction: allowInteraction)
-        } else {
-            token = stored
+        return try sessionCache.token(for: id, storedBlob: stored, forceReload: allowInteraction) {
+            let token: String
+            if stored.hasPrefix("cursor-safe-storage:v1:") {
+                token = try decrypt(String(stored.dropFirst("cursor-safe-storage:v1:".count)), appName: name, allowInteraction: allowInteraction)
+            } else if id == .grokBot {
+                token = try decrypt(stored, appName: name, allowInteraction: allowInteraction)
+            } else {
+                token = stored
+            }
+            guard !token.isEmpty, !token.contains("\n"), token.split(separator: ".").count == 3 else {
+                throw AIUsageFailure.authentication("\(name) 登录格式无法识别，请重新登录后刷新。")
+            }
+            return token
         }
-        guard !token.isEmpty, !token.contains("\n"), token.split(separator: ".").count == 3 else {
-            throw AIUsageFailure.authentication("\(name) 登录格式无法识别，请重新登录后刷新。")
-        }
-        return token
     }
 
     static func activeGrokBotToken(in object: [String: Any]) throws -> String {
@@ -94,7 +97,7 @@ enum DesktopAIUsageCredentials {
             SecItemCopyMatching(query as CFDictionary, &result)
         }
         guard status == errSecSuccess, let password = result as? Data else {
-            throw AIUsageFailure.authentication("无法读取 \(appName) 安全存储，请检查钥匙串访问权限后刷新。")
+            throw AIUsageFailure.authentication("尚未获得 \(appName) 的钥匙串授权，请点击“连接 \(appName)”。")
         }
         return try decryptSafeStorage(encoded, password: password)
     }
@@ -138,5 +141,23 @@ enum DesktopAIUsageCredentials {
             throw AIUsageFailure.authentication("无法解密应用登录状态，请重新登录后刷新。")
         }
         return value
+    }
+}
+
+/// Authorized credentials live only in this process and are invalidated whenever
+/// the source app changes its encrypted login record (account switch or logout).
+final class DesktopCredentialSessionCache: @unchecked Sendable {
+    private let lock = NSRecursiveLock()
+    private var entries: [AIUsageProviderID: (blob: String, token: String)] = [:]
+
+    func token(for id: AIUsageProviderID, storedBlob: String, forceReload: Bool = false,
+               load: () throws -> String) throws -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if !forceReload, let entry = entries[id], entry.blob == storedBlob { return entry.token }
+        entries[id] = nil
+        let token = try load()
+        entries[id] = (storedBlob, token)
+        return token
     }
 }
