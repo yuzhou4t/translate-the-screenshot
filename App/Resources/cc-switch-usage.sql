@@ -20,12 +20,26 @@ WITH proxies AS MATERIALIZED (
     AND (LOWER(p.model)=LOWER(l.model) OR LOWER(p.model)='unknown' OR LOWER(l.model)='unknown')
   )
  )
+), timed AS (
+ SELECT *,
+  CASE WHEN COALESCE(data_source,'proxy')='proxy' AND first_token_ms>=0
+   AND output_tokens>=100 AND latency_ms-first_token_ms>=100 THEN 1 ELSE 0 END AS measured,
+  CASE WHEN COALESCE(data_source,'proxy')<>'proxy'
+   AND output_tokens>=200 AND latency_ms>=1000 THEN 1 ELSE 0 END AS estimated
+ FROM effective
 ), combined AS (
  SELECT date(created_at,'unixepoch','localtime') AS day,app_type,model,
-  1 AS requests,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,input_token_semantics,total_cost_usd
- FROM effective
+  1 AS requests,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,input_token_semantics,total_cost_usd,
+  CASE WHEN measured=1 THEN output_tokens ELSE 0 END AS speed_output,
+  CASE WHEN measured=1 THEN latency_ms-first_token_ms ELSE 0 END AS speed_ms,
+  measured AS speed_samples,
+  CASE WHEN estimated=1 THEN output_tokens ELSE 0 END AS est_output,
+  CASE WHEN estimated=1 THEN latency_ms ELSE 0 END AS est_ms,
+  estimated AS est_samples
+ FROM timed
  UNION ALL
- SELECT date,app_type,model,request_count,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,input_token_semantics,total_cost_usd
+ SELECT date,app_type,model,request_count,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,input_token_semantics,total_cost_usd,
+  0,0,0,0,0,0
  FROM usage_daily_rollups
 ), normalized AS (
  SELECT day,CASE WHEN app_type='claude-desktop' THEN 'claude' ELSE app_type END AS tool,model,requests,
@@ -35,12 +49,15 @@ WITH proxies AS MATERIALIZED (
    WHEN app_type IN ('codex','gemini','grokbuild') AND input_token_semantics=0
     AND input_tokens>=cache_read_tokens THEN input_tokens-cache_read_tokens
    ELSE input_tokens END AS fresh_input,
-  output_tokens,cache_read_tokens,cache_creation_tokens,total_cost_usd
+  output_tokens,cache_read_tokens,cache_creation_tokens,total_cost_usd,
+  speed_output,speed_ms,speed_samples,est_output,est_ms,est_samples
  FROM combined
 )
 SELECT day,tool,model,SUM(requests) AS requests,SUM(fresh_input) AS inputTokens,
  SUM(output_tokens) AS outputTokens,SUM(cache_read_tokens) AS cacheReadTokens,
  SUM(cache_creation_tokens) AS cacheWriteTokens,
  SUM(fresh_input+output_tokens+cache_read_tokens+cache_creation_tokens) AS totalTokens,
- 0 AS missingTokenRows,SUM(CAST(total_cost_usd AS REAL)) AS costUSD,0 AS missingCostRows
+ 0 AS missingTokenRows,SUM(CAST(total_cost_usd AS REAL)) AS costUSD,0 AS missingCostRows,
+ SUM(speed_output) AS speedOutputTokens,SUM(speed_ms) AS speedGenerationMs,SUM(speed_samples) AS speedSamples,
+ SUM(est_output) AS estimatedSpeedOutputTokens,SUM(est_ms) AS estimatedSpeedDurationMs,SUM(est_samples) AS estimatedSpeedSamples
 FROM normalized GROUP BY day,tool,model ORDER BY day,tool,model;

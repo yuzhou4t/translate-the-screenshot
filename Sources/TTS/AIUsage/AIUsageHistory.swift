@@ -16,11 +16,63 @@ struct AIUsageHistoryRecord: Codable, Sendable {
     var missingTokenRows: Int64
     var costUSD: Double? = nil
     var missingCostRows: Int64? = nil
+    var speedOutputTokens: Int64? = nil
+    var speedGenerationMs: Int64? = nil
+    var speedSamples: Int64? = nil
+    var estimatedSpeedOutputTokens: Int64? = nil
+    var estimatedSpeedDurationMs: Int64? = nil
+    var estimatedSpeedSamples: Int64? = nil
 
     var toolName: String {
         ["codex": "Codex", "agy": "Antigravity", "gemini": "Gemini CLI",
          "grokbuild": "Grok Build", "grokBot": "Grok Bot", "cursor": "Cursor",
          "claude": "Claude Code", "pi": "Pi", "opencode": "OpenCode"][tool] ?? tool
+    }
+}
+
+/// Keep measured generation time and estimated session duration separate when combining models/devices.
+struct AIUsageHistorySpeed: Sendable {
+    private(set) var output: Int64 = 0
+    private(set) var generationMs: Int64 = 0
+    private(set) var samples: Int64 = 0
+    private(set) var estimatedOutput: Int64 = 0
+    private(set) var estimatedDurationMs: Int64 = 0
+    private(set) var estimatedSamples: Int64 = 0
+    private var measuredDays: [String] = []
+    private var estimatedDays: [String] = []
+
+    init(_ records: [AIUsageHistoryRecord]) {
+        for r in records {
+            output += r.speedOutputTokens ?? 0
+            generationMs += r.speedGenerationMs ?? 0
+            samples += r.speedSamples ?? 0
+            estimatedOutput += r.estimatedSpeedOutputTokens ?? 0
+            estimatedDurationMs += r.estimatedSpeedDurationMs ?? 0
+            estimatedSamples += r.estimatedSpeedSamples ?? 0
+            if (r.speedSamples ?? 0) > 0 { measuredDays.append(r.day) }
+            if (r.estimatedSpeedSamples ?? 0) > 0 { estimatedDays.append(r.day) }
+        }
+    }
+
+    var measuredRate: Double? { samples > 0 && generationMs > 0 ? Double(output) * 1000 / Double(generationMs) : nil }
+    var estimatedRate: Double? { estimatedSamples > 0 && estimatedDurationMs > 0 ? Double(estimatedOutput) * 1000 / Double(estimatedDurationMs) : nil }
+    var isEstimated: Bool { measuredRate == nil && estimatedRate != nil }
+    var text: String {
+        guard let rate = measuredRate ?? estimatedRate else { return "—" }
+        return (isEstimated ? "≈" : "") + String(format: "%.1f", rate)
+    }
+    var explanation: String {
+        guard measuredRate != nil || estimatedRate != nil else { return "没有可用的生成耗时；不能仅凭总 Tokens 推算速度。" }
+        let days = isEstimated ? estimatedDays : measuredDays
+        let range = (days.min() ?? "") + " 至 " + (days.max() ?? "")
+        if isEstimated {
+            return "估算输出速度：输出 Tokens 合计 ÷ 会话估算耗时合计（含等待）。\n\(estimatedSamples.formatted()) 个样本 · \(range)\n仅计输出不少于 200 Tokens、耗时不少于 1 秒的明细；归档汇总没有计时，不计速度。"
+        }
+        var result = "输出生成速度：输出 Tokens 合计 ÷ 生成时间合计（总耗时减首字等待）。\n\(samples.formatted()) 个实测样本 · \(range)\n仅计输出不少于 100 Tokens、生成时间不少于 0.1 秒的明细。"
+        if let estimate = estimatedRate {
+            result += String(format: "\n另有 %lld 个估算样本（≈%.1f tok/s），与实测分开展示。", estimatedSamples, estimate)
+        }
+        return result
     }
 }
 
@@ -42,7 +94,7 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
             throw HistoryError.message("无法识别统计文件格式；已有数据已保留。")
         }
         var keys = Set<String>()
-        var counters = [Int64](repeating: 0, count: 7)
+        var counters = [Int64](repeating: 0, count: 13)
         for r in value.records {
             guard r.day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
                   r.model.count <= 300, r.tool.count <= 100,
@@ -54,8 +106,17 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
                   keys.insert("\(r.day)\u{0}\(r.tool)\u{0}\(r.model)").inserted else {
                 throw HistoryError.message("统计记录存在异常，未覆盖已有数据。")
             }
+            let timing = [r.speedOutputTokens ?? 0, r.speedGenerationMs ?? 0, r.speedSamples ?? 0,
+                          r.estimatedSpeedOutputTokens ?? 0, r.estimatedSpeedDurationMs ?? 0, r.estimatedSpeedSamples ?? 0]
+            guard timing.allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
+                  timing[2] + timing[5] <= r.requests,
+                  timing[0] + timing[3] <= r.outputTokens,
+                  (timing[2] == 0 ? timing[0] == 0 && timing[1] == 0 : timing[0] > 0 && timing[1] > 0),
+                  (timing[5] == 0 ? timing[3] == 0 && timing[4] == 0 : timing[3] > 0 && timing[4] > 0) else {
+                throw HistoryError.message("速度计时数据不完整，未覆盖已有统计。")
+            }
             let values = [r.requests, r.inputTokens, r.outputTokens, r.cacheReadTokens,
-                          r.cacheWriteTokens, r.totalTokens, r.missingTokenRows]
+                          r.cacheWriteTokens, r.totalTokens, r.missingTokenRows] + timing
             for i in counters.indices {
                 guard counters[i] + values[i] <= 1_000_000_000_000_000 else {
                     throw HistoryError.message("统计总量超出支持范围，未覆盖已有数据。")
@@ -100,7 +161,9 @@ enum CCSwitchHistoryReader {
             func n(_ i: Int32) -> Int64 { sqlite3_column_int64(statement, i) }
             records.append(AIUsageHistoryRecord(day: text(0), tool: text(1), model: text(2), requests: n(3),
                 inputTokens: n(4), outputTokens: n(5), cacheReadTokens: n(6), cacheWriteTokens: n(7),
-                totalTokens: n(8), missingTokenRows: n(9), costUSD: sqlite3_column_double(statement, 10), missingCostRows: n(11)))
+                totalTokens: n(8), missingTokenRows: n(9), costUSD: sqlite3_column_double(statement, 10), missingCostRows: n(11),
+                speedOutputTokens: n(12), speedGenerationMs: n(13), speedSamples: n(14),
+                estimatedSpeedOutputTokens: n(15), estimatedSpeedDurationMs: n(16), estimatedSpeedSamples: n(17)))
             status = sqlite3_step(statement)
         }
         guard status == SQLITE_DONE else { throw HistoryError.message("CC Switch 正在更新或读取失败，旧数据已保留，请稍后重试。") }

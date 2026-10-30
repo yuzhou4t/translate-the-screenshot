@@ -21,15 +21,16 @@ class UsageHistoryTests(unittest.TestCase):
         self.c.executescript('''
         CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY,app_type TEXT,model TEXT,
           input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_creation_tokens INTEGER,
-          input_token_semantics INTEGER,data_source TEXT,status_code INTEGER,created_at INTEGER,total_cost_usd TEXT DEFAULT '0');
+          input_token_semantics INTEGER,data_source TEXT,status_code INTEGER,created_at INTEGER,total_cost_usd TEXT DEFAULT '0',
+          latency_ms INTEGER DEFAULT 0,first_token_ms INTEGER);
         CREATE TABLE usage_daily_rollups (date TEXT,app_type TEXT,model TEXT,request_count INTEGER,
           input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_creation_tokens INTEGER,
           input_token_semantics INTEGER,total_cost_usd TEXT DEFAULT '0');
         ''')
 
     def insert(self, rid='r', app='codex', semantics=1, source='codex_session', write=20):
-        self.c.execute('INSERT INTO proxy_request_logs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-            (rid,app,'test',100,10,60,write,semantics,source,200,1790812800,'0.25'))
+        self.c.execute('INSERT INTO proxy_request_logs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (rid,app,'test',100,10,60,write,semantics,source,200,1790812800,'0.25',0,None))
         self.c.commit()
 
     def export(self):
@@ -122,6 +123,33 @@ class UsageHistoryTests(unittest.TestCase):
         self.assertEqual(rows['included']['missingCostRows'],1)
         self.assertEqual(rows['free']['costUSD'],0)
         self.assertEqual(rows['paid']['costUSD'],0.35)
+
+    def test_measured_speed_excludes_waiting_and_tiny_generations(self):
+        self.insert('valid',source='proxy')
+        self.insert('too-short',source='proxy')
+        self.insert('too-small',source='proxy')
+        self.c.execute("UPDATE proxy_request_logs SET output_tokens=200,latency_ms=1500,first_token_ms=500 WHERE request_id='valid'")
+        self.c.execute("UPDATE proxy_request_logs SET output_tokens=500,latency_ms=590,first_token_ms=500 WHERE request_id='too-short'")
+        self.c.execute("UPDATE proxy_request_logs SET output_tokens=50,latency_ms=1500,first_token_ms=500 WHERE request_id='too-small'")
+        self.c.commit()
+        r=self.export()['records'][0]
+        self.assertEqual((r['speedOutputTokens'],r['speedGenerationMs'],r['speedSamples']),(200,1000,1))
+        self.assertEqual(r['estimatedSpeedSamples'],0)
+
+    def test_session_timing_is_estimated_even_with_a_first_token(self):
+        self.insert()
+        self.c.execute('UPDATE proxy_request_logs SET output_tokens=1000,latency_ms=5000,first_token_ms=500')
+        self.c.commit()
+        r=self.export()['records'][0]
+        self.assertEqual((r['estimatedSpeedOutputTokens'],r['estimatedSpeedDurationMs'],r['estimatedSpeedSamples']),(1000,5000,1))
+        self.assertEqual(r['speedSamples'],0)
+
+    def test_rollup_does_not_reconstruct_timing(self):
+        self.c.execute('INSERT INTO usage_daily_rollups VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('2026-01-01','codex','test',20,100,20000,50,0,2,'1.00'))
+        self.c.commit()
+        r=self.export()['records'][0]
+        self.assertEqual((r['speedSamples'],r['estimatedSpeedSamples']),(0,0))
 
 
 if __name__ == '__main__': unittest.main()

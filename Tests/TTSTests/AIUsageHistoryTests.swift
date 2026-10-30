@@ -48,5 +48,40 @@ struct AIUsageHistoryTests {
         view.cacheDisplay(in: view.bounds,to: bitmap)
         try #require(bitmap.representation(using: .png,properties: [:])).write(to: URL(fileURLWithPath: output))
     }
+
+    @Test func speedUsesCombinedTimeAndKeepsEstimatedSamplesSeparate() {
+        var first = snapshot().records[0]
+        first.speedOutputTokens = 1000; first.speedGenerationMs = 1000; first.speedSamples = 1
+        var second = first
+        second.speedGenerationMs = 9000
+        var estimate = snapshot().records[0]
+        estimate.estimatedSpeedOutputTokens = 5000; estimate.estimatedSpeedDurationMs = 1000; estimate.estimatedSpeedSamples = 1
+        let speed = AIUsageHistorySpeed([first,second,estimate])
+        #expect(speed.measuredRate == 200)
+        #expect(speed.estimatedRate == 5000)
+        #expect(!speed.isEstimated)
+        #expect(speed.samples == 2)
+    }
+
+    @Test func sessionSpeedIsWeightedAndMissingTimingRemainsUnknown() {
+        var first = snapshot().records[0]
+        first.estimatedSpeedOutputTokens = 1000; first.estimatedSpeedDurationMs = 10000; first.estimatedSpeedSamples = 1
+        var second = first
+        second.estimatedSpeedDurationMs = 1000
+        let speed = AIUsageHistorySpeed([first,second])
+        #expect(abs((speed.estimatedRate ?? 0)-2000.0/11.0) < 0.00001)
+        #expect(speed.isEstimated)
+        #expect(speed.text.hasPrefix("≈"))
+        #expect(AIUsageHistorySpeed([snapshot().records[0]]).text == "—")
+    }
+
+    @Test func incompleteSpeedCountersAreRejected() throws {
+        var value = snapshot(tokens: 600)
+        value.records[0].outputTokens = 500
+        value.records[0].speedOutputTokens = 500
+        value.records[0].speedGenerationMs = 0
+        value.records[0].speedSamples = 1
+        #expect(throws: HistoryError.self) { try AIUsageHistorySnapshot.decode(JSONEncoder().encode(value)) }
+    }
 }
 #endif

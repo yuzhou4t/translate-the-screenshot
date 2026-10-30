@@ -43,8 +43,10 @@ private struct HistorySummary {
     var missing: Int64 = 0
     var missingPrices: Int64 = 0
     var cost: Double?
+    let speed: AIUsageHistorySpeed
 
     init(_ records: [AIUsageHistoryRecord]) {
+        speed = AIUsageHistorySpeed(records)
         for r in records {
             tokens += r.totalTokens; requests += r.requests; input += r.inputTokens
             output += r.outputTokens; cache += r.cacheReadTokens; writes += r.cacheWriteTokens
@@ -274,20 +276,22 @@ struct AIUsageHistoryView: View {
                 Spacer()
                 if let selectedDay { Text(selectedDay).font(.system(size: 11)).foregroundStyle(HistoryStyle.teal) }
             }.padding(.horizontal, 16).frame(height: 43)
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Text(["tools": "工具", "models": "模型", "sources": "来源", "months": "月份"][detailTab] ?? "工具").frame(maxWidth: .infinity, alignment: .leading)
-                tableCell("请求数", width: 90)
-                tableCell("新增输入", width: 90)
-                tableCell("输出", width: 80)
-                tableCell("缓存命中", width: 100)
-                tableCell(detailTab == "months" ? "Tokens" : "Tokens ↓", width: 95)
-                tableCell("成本", width: 95)
+                tableCell("请求数", width: 78)
+                tableCell("新增输入", width: 76)
+                tableCell("输出", width: 70)
+                tableCell("缓存命中", width: 86)
+                tableCell(detailTab == "months" ? "Tokens" : "Tokens ↓", width: 90)
+                tableCell("速度（tok/s）", width: 96)
+                    .help("输出 Tokens 合计除以对应耗时合计。≈ 为会话耗时估算（含等待）；悬停数值可查看样本范围。")
+                tableCell("成本", width: 90)
             }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 32).background(HistoryStyle.muted)
             if detailRows.isEmpty {
                 Text("没有符合筛选条件的记录").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(32)
             } else {
                 ForEach(detailRows) { row in
-                    HStack(spacing: 14) {
+                    HStack(spacing: 12) {
                         HStack(spacing: 8) {
                             if let tool = row.tool { HistoryToolIcon(tool: tool).frame(width: 17, height: 17) }
                             VStack(alignment: .leading, spacing: 2) {
@@ -295,12 +299,14 @@ struct AIUsageHistoryView: View {
                                 if !row.subtitle.isEmpty { Text(row.subtitle).font(.system(size: 9)).foregroundStyle(.secondary) }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        tableCell(row.summary.requests.formatted(), width: 90)
-                        tableCell(Self.format(row.summary.input), width: 90)
-                        tableCell(Self.format(row.summary.output), width: 80)
-                        tableCell(Self.format(row.summary.cache), width: 100)
-                        tableCell(Self.format(row.summary.tokens), width: 95)
-                        tableCell(Self.costText(row.summary), width: 95)
+                        tableCell(row.summary.requests.formatted(), width: 78)
+                        tableCell(Self.format(row.summary.input), width: 76)
+                        tableCell(Self.format(row.summary.output), width: 70)
+                        tableCell(Self.format(row.summary.cache), width: 86)
+                        tableCell(Self.format(row.summary.tokens), width: 90)
+                        tableCell(row.summary.speed.text, width: 96)
+                            .help(row.summary.speed.explanation)
+                        tableCell(Self.costText(row.summary), width: 90)
                             .foregroundStyle(row.summary.cost == nil ? Color.secondary : .primary)
                             .help(row.summary.missingPrices > 0 ? "有 \(row.summary.missingPrices.formatted()) 条记录未提供金额" : "模型用量成本参考值")
                     }.font(.system(size: 11)).monospacedDigit().padding(.horizontal, 16).frame(height: row.subtitle.isEmpty ? 38 : 45)
@@ -348,6 +354,8 @@ struct AIUsageHistoryView: View {
             DisclosureGroup("统计口径", isExpanded: $showNotes) {
                 Text("Tokens 含缓存命中与缓存写入，不等于独立文字量。CC Switch 的成本来自模型价格估算，未配置价格的模型可能未计价；Cursor 的 Included 表示套餐内调用，未提供美元金额，成本列以 — 显示。这里的成本不是订阅实付。Cursor / Grok Bot 是账号记录，可包含云端及其他设备；Mac / Windows 是 CC Switch 的本机记录，复制过的会话可能重叠。")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                Text("速度只用有计时的输出样本计算，不包含输入和缓存 Tokens。实测扣除首字等待，≈ 使用会话估算耗时且包含等待，两者不混算。归档汇总和缺失计时的记录不推算速度；按工具入口分组，无法识别具体任务或子 Agent。")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.font(.system(size: 10)).foregroundStyle(.secondary)
         }
     }
@@ -626,6 +634,9 @@ private struct HistoryDayTooltip: View {
             }
             VStack(spacing: 6) {
                 row("请求数", summary.requests.formatted())
+                if summary.speed.measuredRate != nil || summary.speed.estimatedRate != nil {
+                    row("输出速度（tok/s）", summary.speed.text)
+                }
                 row(summary.missingPrices > 0 ? "参考成本 · 已知部分" : "参考成本", cost)
                 row("新增输入 / 输出", AIUsageHistoryView.format(summary.input) + " / " + AIUsageHistoryView.format(summary.output))
                 row("缓存命中", AIUsageHistoryView.format(summary.cache) + String(format: "  (%.1f%%)", summary.cacheRate * 100))
