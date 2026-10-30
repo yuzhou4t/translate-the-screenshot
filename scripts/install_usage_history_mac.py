@@ -24,7 +24,7 @@ def main():
     support = Path.home()/'Library/Application Support/TTS'
     dest = support/'UsageSync'
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ['usage_history.py', 'usage_history_sync.py', 'usage_history_cursor.mjs']:
+    for name in ['usage_history.py', 'usage_history_sync.py', 'usage_history_cursor.mjs', 'antigravity_speed.py']:
         shutil.copy2(root/'scripts'/name, dest/name)
     shutil.copy2(root/'App/Resources/cc-switch-usage.sql', dest/'cc-switch-usage.sql')
     config_path = dest/'config.json'

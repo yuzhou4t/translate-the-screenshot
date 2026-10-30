@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import sqlite3
 import tempfile
+from contextlib import closing
 
 
 def atomic_json(path, value):
@@ -34,6 +35,19 @@ def merge_snapshot(old, new):
     days = [r['day'] for r in new['records']]
     first, last = min(days), max(days)
     kept = [r for r in old['records'] if r['day'] < first or r['day'] > last]
+    if new.get('timingWarning'):
+        previous = {(r['day'],r['tool'],r['model']):r for r in old['records']}
+        for r in new['records']:
+            prior = previous.get((r['day'],r['tool'],r['model']),{})
+            if prior.get('speedTimingSource') != 'antigravity-native':
+                continue
+            if max(prior.get('speedSamples') or 0,prior.get('estimatedSpeedSamples') or 0)>r['requests']:
+                continue
+            if max(prior.get('speedOutputTokens') or 0,prior.get('estimatedSpeedOutputTokens') or 0)>r['outputTokens']:
+                continue
+            for field in ['speedOutputTokens','speedGenerationMs','speedSamples','estimatedSpeedOutputTokens',
+                          'estimatedSpeedDurationMs','estimatedSpeedSamples','speedTimingSource']:
+                r[field]=prior.get(field)
     return dict(new, records=kept+new['records'])
 
 
@@ -61,12 +75,20 @@ def is_due(path, now=None):
 
 def export_cc(db_path, sql_path, device_id, label):
     # A single read transaction sees either the pre-rollup or post-rollup state, never both.
-    with sqlite3.connect(Path(db_path).resolve().as_uri()+'?mode=ro', uri=True, timeout=8) as c:
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri()+'?mode=ro', uri=True, timeout=8)) as c:
         c.row_factory = sqlite3.Row
         c.execute('PRAGMA query_only=ON')
         c.execute('BEGIN')
         rows = [dict(r) for r in c.execute(Path(sql_path).read_text(encoding='utf-8'))]
-    return snapshot('cc-switch:'+device_id, label, 'device', rows)
+        result = snapshot('cc-switch:'+device_id, label, 'device', rows)
+        if any(r['tool']=='agy' for r in rows):
+            try:
+                from antigravity_speed import enrich
+                known={r[0] for r in c.execute("SELECT request_id FROM session_usage_dedup WHERE data_source='agy_session'")}
+                enrich(result,known)
+            except Exception:
+                result['timingWarning']='Antigravity 原生计时暂不可用；用量仍更新，已有原生速度样本会保留。'
+    return result
 
 
 def cursor_csv(path, account_id):

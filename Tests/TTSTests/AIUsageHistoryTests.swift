@@ -83,5 +83,43 @@ struct AIUsageHistoryTests {
         value.records[0].speedSamples = 1
         #expect(throws: HistoryError.self) { try AIUsageHistorySnapshot.decode(JSONEncoder().encode(value)) }
     }
+
+    @Test func nativeTextSpeedDoesNotMixThinkingTokensOrProxyClocks() throws {
+        var value = snapshot(tokens: 1300)
+        var r = value.records[0]
+        r.tool = "agy"; r.outputTokens = 1200
+        r.speedOutputTokens = 200; r.speedGenerationMs = 2000; r.speedSamples = 1
+        r.estimatedSpeedOutputTokens = 1200; r.estimatedSpeedDurationMs = 5000; r.estimatedSpeedSamples = 1
+        r.speedTimingSource = "antigravity-native"
+        value.records = [r]
+        let decoded = try AIUsageHistorySnapshot.decode(JSONEncoder().encode(value))
+        let native = AIUsageHistorySpeed(decoded.records)
+        #expect(native.nativeTextRate == 100)
+        #expect(native.estimatedRate == 240)
+        #expect(native.measuredRate == nil)
+        #expect(native.text.contains("文本"))
+        var proxy = snapshot(tokens: 400).records[0]
+        proxy.outputTokens = 300; proxy.speedOutputTokens = 300; proxy.speedGenerationMs = 1000; proxy.speedSamples = 1
+        let combined = AIUsageHistorySpeed([r,proxy])
+        #expect(combined.measuredRate == 300)
+        #expect(combined.nativeTextRate == 100)
+    }
+
+    @Test @MainActor func failedNativeRefreshPreservesPreviouslyMeasuredSamples() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AIUsageHistoryStore(directory: directory)
+        var old = snapshot(tokens: 1300)
+        old.records[0].tool = "agy"; old.records[0].outputTokens = 1200
+        old.records[0].speedOutputTokens = 200; old.records[0].speedGenerationMs = 2000
+        old.records[0].speedSamples = 1; old.records[0].speedTimingSource = "antigravity-native"
+        try store.save(old)
+        var update = snapshot(tokens: 1300, time: "2026-10-29T13:00:00Z")
+        update.records[0].tool = "agy"; update.records[0].outputTokens = 1200
+        update.timingWarning = "Native timing unavailable"
+        try store.save(update)
+        #expect(AIUsageHistorySpeed(store.snapshots.flatMap(\.records)).nativeTextRate == 100)
+        #expect(store.total == 1300)
+    }
 }
 #endif

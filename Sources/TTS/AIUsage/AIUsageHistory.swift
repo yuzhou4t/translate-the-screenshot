@@ -22,6 +22,7 @@ struct AIUsageHistoryRecord: Codable, Sendable {
     var estimatedSpeedOutputTokens: Int64? = nil
     var estimatedSpeedDurationMs: Int64? = nil
     var estimatedSpeedSamples: Int64? = nil
+    var speedTimingSource: String? = nil
 
     var toolName: String {
         ["codex": "Codex", "agy": "Antigravity", "gemini": "Gemini CLI",
@@ -38,39 +39,63 @@ struct AIUsageHistorySpeed: Sendable {
     private(set) var estimatedOutput: Int64 = 0
     private(set) var estimatedDurationMs: Int64 = 0
     private(set) var estimatedSamples: Int64 = 0
+    private(set) var nativeTextSamples: Int64 = 0
+    private var nativeTextOutput: Int64 = 0
+    private var nativeStreamingMs: Int64 = 0
+    private var nativeOverallSamples: Int64 = 0
     private var measuredDays: [String] = []
     private var estimatedDays: [String] = []
+    private var nativeDays: [String] = []
 
     init(_ records: [AIUsageHistoryRecord]) {
         for r in records {
-            output += r.speedOutputTokens ?? 0
-            generationMs += r.speedGenerationMs ?? 0
-            samples += r.speedSamples ?? 0
+            if r.speedTimingSource == "antigravity-native" {
+                nativeTextOutput += r.speedOutputTokens ?? 0
+                nativeStreamingMs += r.speedGenerationMs ?? 0
+                nativeTextSamples += r.speedSamples ?? 0
+                nativeOverallSamples += r.estimatedSpeedSamples ?? 0
+                if (r.speedSamples ?? 0) > 0 { nativeDays.append(r.day) }
+            } else {
+                output += r.speedOutputTokens ?? 0
+                generationMs += r.speedGenerationMs ?? 0
+                samples += r.speedSamples ?? 0
+                if (r.speedSamples ?? 0) > 0 { measuredDays.append(r.day) }
+            }
             estimatedOutput += r.estimatedSpeedOutputTokens ?? 0
             estimatedDurationMs += r.estimatedSpeedDurationMs ?? 0
             estimatedSamples += r.estimatedSpeedSamples ?? 0
-            if (r.speedSamples ?? 0) > 0 { measuredDays.append(r.day) }
             if (r.estimatedSpeedSamples ?? 0) > 0 { estimatedDays.append(r.day) }
         }
     }
 
     var measuredRate: Double? { samples > 0 && generationMs > 0 ? Double(output) * 1000 / Double(generationMs) : nil }
     var estimatedRate: Double? { estimatedSamples > 0 && estimatedDurationMs > 0 ? Double(estimatedOutput) * 1000 / Double(estimatedDurationMs) : nil }
-    var isEstimated: Bool { measuredRate == nil && estimatedRate != nil }
+    var nativeTextRate: Double? { nativeTextSamples > 0 && nativeStreamingMs > 0 ? Double(nativeTextOutput) * 1000 / Double(nativeStreamingMs) : nil }
+    var isEstimated: Bool { measuredRate == nil && nativeTextRate == nil && estimatedRate != nil }
+    var hasValue: Bool { measuredRate != nil || nativeTextRate != nil || estimatedRate != nil }
     var text: String {
-        guard let rate = measuredRate ?? estimatedRate else { return "—" }
-        return (isEstimated ? "≈" : "") + String(format: "%.1f", rate)
+        guard let rate = measuredRate ?? nativeTextRate ?? estimatedRate else { return "—" }
+        let native = measuredRate == nil && nativeTextRate != nil
+        return (isEstimated ? "≈" : "") + String(format: "%.1f", rate) + (native ? " 文本" : "")
     }
     var explanation: String {
-        guard measuredRate != nil || estimatedRate != nil else { return "没有可用的生成耗时；不能仅凭总 Tokens 推算速度。" }
-        let days = isEstimated ? estimatedDays : measuredDays
+        guard hasValue else { return "没有可用的生成耗时；不能仅凭总 Tokens 推算速度。" }
+        let native = measuredRate == nil && nativeTextRate != nil
+        let days = native ? nativeDays : isEstimated ? estimatedDays : measuredDays
         let range = (days.min() ?? "") + " 至 " + (days.max() ?? "")
         if isEstimated {
-            return "估算输出速度：输出 Tokens 合计 ÷ 会话估算耗时合计（含等待）。\n\(estimatedSamples.formatted()) 个样本 · \(range)\n仅计输出不少于 200 Tokens、耗时不少于 1 秒的明细；归档汇总没有计时，不计速度。"
+            let source = nativeOverallSamples > 0 ? "Antigravity 使用原生首字延迟 + 流式时长；其他会话使用估算耗时。" : "会话耗时来自日志估算。"
+            return "含等待的整体速率：源记录输出 Tokens 合计 ÷ 对应总耗时合计。\n\(source)\n\(estimatedSamples.formatted()) 个样本 · \(range)\n仅计输出不少于 200 Tokens、耗时不少于 1 秒的明细。"
         }
-        var result = "输出生成速度：输出 Tokens 合计 ÷ 生成时间合计（总耗时减首字等待）。\n\(samples.formatted()) 个实测样本 · \(range)\n仅计输出不少于 100 Tokens、生成时间不少于 0.1 秒的明细。"
+        var result = native
+            ? "Antigravity 原生文本流式速度：文本 Tokens 合计 ÷ streaming_duration 合计。\n不含思考 Tokens，不含首字等待。\n\(nativeTextSamples.formatted()) 个样本 · \(range)\n仅计文本输出不少于 100 Tokens、流式时长不少于 0.1 秒的请求。"
+            : "输出生成速度：输出 Tokens 合计 ÷ 生成时间合计（总耗时减首字等待）。\n\(samples.formatted()) 个实测样本 · \(range)\n仅计输出不少于 100 Tokens、生成时间不少于 0.1 秒的明细。"
+        if !native, let rate = nativeTextRate {
+            result += String(format: "\nAntigravity 的文本口径单独计算：%.1f tok/s（%lld 个样本），未混入以上速度。", rate, nativeTextSamples)
+        }
         if let estimate = estimatedRate {
-            result += String(format: "\n另有 %lld 个估算样本（≈%.1f tok/s），与实测分开展示。", estimatedSamples, estimate)
+            result += String(format: "\n另一口径：含等待的整体速率 ≈%.1f tok/s（%lld 个样本），与上面分开计算。", estimate, estimatedSamples)
+            if nativeOverallSamples > 0 { result += " Antigravity 的整体速率包含思考 Tokens 和首字等待。" }
         }
         return result
     }
@@ -83,6 +108,7 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
     var scope: String
     var capturedAt: String
     var records: [AIUsageHistoryRecord]
+    var timingWarning: String? = nil
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= 32 * 1024 * 1024 else { throw HistoryError.message("统计文件超过 32 MB。") }
@@ -90,7 +116,8 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
         guard value.version == 1, ["device", "account"].contains(value.scope),
               value.sourceID.hasPrefix(value.scope == "device" ? "cc-switch:" : "cursor-account:"),
               value.sourceID.count <= 200, !value.label.isEmpty, value.label.count <= 120,
-              value.records.count <= 150_000, historyDate(value.capturedAt) != nil else {
+              value.records.count <= 150_000, historyDate(value.capturedAt) != nil,
+              (value.timingWarning?.count ?? 0) <= 300 else {
             throw HistoryError.message("无法识别统计文件格式；已有数据已保留。")
         }
         var keys = Set<String>()
@@ -108,9 +135,11 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
             }
             let timing = [r.speedOutputTokens ?? 0, r.speedGenerationMs ?? 0, r.speedSamples ?? 0,
                           r.estimatedSpeedOutputTokens ?? 0, r.estimatedSpeedDurationMs ?? 0, r.estimatedSpeedSamples ?? 0]
+            let native = r.speedTimingSource == "antigravity-native" && r.tool == "agy"
             guard timing.allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
-                  timing[2] + timing[5] <= r.requests,
-                  timing[0] + timing[3] <= r.outputTokens,
+                  r.speedTimingSource == nil || native,
+                  (native ? max(timing[2],timing[5]) : timing[2]+timing[5]) <= r.requests,
+                  (native ? max(timing[0],timing[3]) : timing[0]+timing[3]) <= r.outputTokens,
                   (timing[2] == 0 ? timing[0] == 0 && timing[1] == 0 : timing[0] > 0 && timing[1] > 0),
                   (timing[5] == 0 ? timing[3] == 0 && timing[4] == 0 : timing[3] > 0 && timing[4] > 0) else {
                 throw HistoryError.message("速度计时数据不完整，未覆盖已有统计。")
@@ -215,11 +244,28 @@ final class AIUsageHistoryStore: ObservableObject {
             } catch { message = "有统计文件无法读取，其他来源仍可查看。" }
         }
         snapshots = newest.values.sorted { $0.label < $1.label }
+        syncWarnings += snapshots.compactMap(\.timingWarning)
     }
 
     func save(_ incoming: AIUsageHistorySnapshot) throws {
         var snapshot = incoming
         if let old = snapshots.first(where: { $0.sourceID == snapshot.sourceID }) {
+            if snapshot.timingWarning != nil {
+                let prior = Dictionary(uniqueKeysWithValues: old.records.map { ("\($0.day)\u{0}\($0.tool)\u{0}\($0.model)",$0) })
+                for i in snapshot.records.indices {
+                    let r = snapshot.records[i]
+                    guard let p = prior["\(r.day)\u{0}\(r.tool)\u{0}\(r.model)"], p.speedTimingSource == "antigravity-native",
+                          max(p.speedSamples ?? 0,p.estimatedSpeedSamples ?? 0) <= r.requests,
+                          max(p.speedOutputTokens ?? 0,p.estimatedSpeedOutputTokens ?? 0) <= r.outputTokens else { continue }
+                    snapshot.records[i].speedOutputTokens = p.speedOutputTokens
+                    snapshot.records[i].speedGenerationMs = p.speedGenerationMs
+                    snapshot.records[i].speedSamples = p.speedSamples
+                    snapshot.records[i].estimatedSpeedOutputTokens = p.estimatedSpeedOutputTokens
+                    snapshot.records[i].estimatedSpeedDurationMs = p.estimatedSpeedDurationMs
+                    snapshot.records[i].estimatedSpeedSamples = p.estimatedSpeedSamples
+                    snapshot.records[i].speedTimingSource = p.speedTimingSource
+                }
+            }
             if let first = snapshot.records.map(\.day).min(), let last = snapshot.records.map(\.day).max() {
                 snapshot.records += old.records.filter { $0.day < first || $0.day > last }
             } else {
@@ -255,8 +301,31 @@ final class AIUsageHistoryStore: ObservableObject {
                 try deviceID.write(to: identity, atomically: true, encoding: .utf8)
             }
             let sourceID = "cc-switch:" + deviceID
+            let config = (try? Data(contentsOf: syncConfigurationURL))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let python = config?["python"] as? String
+            let script = syncConfigurationURL.deletingLastPathComponent().appendingPathComponent("usage_history.py")
             let snapshot = try await Task.detached(priority: .utility) {
-                try CCSwitchHistoryReader.read(database: database, sqlURL: sqlURL, sourceID: sourceID, label: "Mac")
+                if let python {
+                    let output = FileManager.default.temporaryDirectory.appendingPathComponent("tts-local-usage-\(UUID().uuidString).json")
+                    defer { try? FileManager.default.removeItem(at: output) }
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: python)
+                    process.arguments = [script.path,"--db",database.path,"--sql",sqlURL.path,"--device-id",deviceID,"--label","Mac","--output",output.path]
+                    process.standardOutput = FileHandle.nullDevice
+                    process.standardError = FileHandle.nullDevice
+                    try process.run(); process.waitUntilExit()
+                    guard process.terminationStatus == 0 else { throw HistoryError.message("本机导入未完成，已有统计已保留。") }
+                    guard (try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1024 * 1024 else {
+                        throw HistoryError.message("统计文件超过支持范围。")
+                    }
+                    return try AIUsageHistorySnapshot.decode(Data(contentsOf: output))
+                }
+                var value = try CCSwitchHistoryReader.read(database: database, sqlURL: sqlURL, sourceID: sourceID, label: "Mac")
+                if value.records.contains(where: { $0.tool == "agy" }) {
+                    value.timingWarning = "Antigravity 原生速度需要本机导入组件；此轮未新增原生速度样本，已有统计会保留。"
+                }
+                return value
             }.value
             try save(snapshot)
             message = "Mac 用量已导入。重复导入会更新同一来源，不会累加两次。"
