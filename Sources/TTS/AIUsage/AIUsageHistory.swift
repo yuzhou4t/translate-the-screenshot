@@ -71,31 +71,36 @@ struct AIUsageHistorySpeed: Sendable {
     var measuredRate: Double? { samples > 0 && generationMs > 0 ? Double(output) * 1000 / Double(generationMs) : nil }
     var estimatedRate: Double? { estimatedSamples > 0 && estimatedDurationMs > 0 ? Double(estimatedOutput) * 1000 / Double(estimatedDurationMs) : nil }
     var nativeTextRate: Double? { nativeTextSamples > 0 && nativeStreamingMs > 0 ? Double(nativeTextOutput) * 1000 / Double(nativeStreamingMs) : nil }
-    var isEstimated: Bool { measuredRate == nil && nativeTextRate == nil && estimatedRate != nil }
-    var hasValue: Bool { measuredRate != nil || nativeTextRate != nil || estimatedRate != nil }
+    // The comparison column always uses output / total elapsed time, including wait.
+    // Generation-only and native text clocks remain supplementary and never replace it.
+    var isEstimated: Bool { estimatedRate != nil }
+    var hasValue: Bool { estimatedRate != nil }
     var text: String {
-        guard let rate = measuredRate ?? nativeTextRate ?? estimatedRate else { return "—" }
-        let native = measuredRate == nil && nativeTextRate != nil
-        return (isEstimated ? "≈" : "") + String(format: "%.1f", rate) + (native ? " 文本" : "")
+        guard let rate = estimatedRate else { return "—" }
+        return "≈" + String(format: "%.1f", rate)
     }
     var explanation: String {
-        guard hasValue else { return "没有可用的生成耗时；不能仅凭总 Tokens 推算速度。" }
-        let native = measuredRate == nil && nativeTextRate != nil
-        let days = native ? nativeDays : isEstimated ? estimatedDays : measuredDays
-        let range = (days.min() ?? "") + " 至 " + (days.max() ?? "")
-        if isEstimated {
-            let source = nativeOverallSamples > 0 ? "Antigravity 使用原生首字延迟 + 流式时长；其他会话使用估算耗时。" : "会话耗时来自日志估算。"
-            return "含等待的整体速率：源记录输出 Tokens 合计 ÷ 对应总耗时合计。\n\(source)\n\(estimatedSamples.formatted()) 个样本 · \(range)\n仅计输出不少于 200 Tokens、耗时不少于 1 秒的明细。"
+        func range(_ days: [String]) -> String {
+            (days.min() ?? "") + " 至 " + (days.max() ?? "")
         }
-        var result = native
-            ? "Antigravity 原生文本流式速度：文本 Tokens 合计 ÷ streaming_duration 合计。\n不含思考 Tokens，不含首字等待。\n\(nativeTextSamples.formatted()) 个样本 · \(range)\n仅计文本输出不少于 100 Tokens、流式时长不少于 0.1 秒的请求。"
-            : "输出生成速度：输出 Tokens 合计 ÷ 生成时间合计（总耗时减首字等待）。\n\(samples.formatted()) 个实测样本 · \(range)\n仅计输出不少于 100 Tokens、生成时间不少于 0.1 秒的明细。"
-        if !native, let rate = nativeTextRate {
-            result += String(format: "\nAntigravity 的文本口径单独计算：%.1f tok/s（%lld 个样本），未混入以上速度。", rate, nativeTextSamples)
+        var result: String
+        if estimatedRate != nil {
+            result = "统一比较口径：输出 Tokens 合计 ÷ 对应总耗时合计（含等待）。不含输入与缓存，不平均每条请求的速度。\n\(estimatedSamples.formatted()) 个样本 · \(range(estimatedDays))\n仅计输出不少于 200 Tokens、总耗时不少于 1 秒的明细。"
+            if nativeOverallSamples > 0 {
+                result += "\nAntigravity 使用含思考的输出 Tokens，以及原生首字等待 + 流式时长。"
+            }
+            if estimatedSamples > nativeOverallSamples {
+                result += "\nCodex 等会话使用源日志估算的总耗时，计时精度与原生记录不同。"
+            }
+            result += "\n≈ 标记含等待的整体速率。"
+        } else {
+            result = "缺少含等待的总耗时样本，无法按统一口径比较；主列显示 —。"
         }
-        if let estimate = estimatedRate {
-            result += String(format: "\n另一口径：含等待的整体速率 ≈%.1f tok/s（%lld 个样本），与上面分开计算。", estimate, estimatedSamples)
-            if nativeOverallSamples > 0 { result += " Antigravity 的整体速率包含思考 Tokens 和首字等待。" }
+        if let rate = nativeTextRate {
+            result += String(format: "\n补充：Antigravity 纯文本流式速度 %.1f tok/s（%lld 个样本，%@），不含思考 Tokens 和首字等待，不用于主列比较。", rate, nativeTextSamples, range(nativeDays))
+        }
+        if let rate = measuredRate {
+            result += String(format: "\n补充：路由生成速度 %.1f tok/s（%lld 个样本，%@），已扣除首字等待，不用于主列比较。", rate, samples, range(measuredDays))
         }
         return result
     }

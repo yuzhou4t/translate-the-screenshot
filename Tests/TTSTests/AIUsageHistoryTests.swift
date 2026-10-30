@@ -59,7 +59,8 @@ struct AIUsageHistoryTests {
         let speed = AIUsageHistorySpeed([first,second,estimate])
         #expect(speed.measuredRate == 200)
         #expect(speed.estimatedRate == 5000)
-        #expect(!speed.isEstimated)
+        #expect(speed.isEstimated)
+        #expect(speed.text == "≈5000.0")
         #expect(speed.samples == 2)
     }
 
@@ -97,12 +98,23 @@ struct AIUsageHistoryTests {
         #expect(native.nativeTextRate == 100)
         #expect(native.estimatedRate == 240)
         #expect(native.measuredRate == nil)
-        #expect(native.text.contains("文本"))
+        #expect(native.text == "≈240.0")
+        #expect(native.explanation.contains("纯文本流式速度 100.0"))
         var proxy = snapshot(tokens: 400).records[0]
         proxy.outputTokens = 300; proxy.speedOutputTokens = 300; proxy.speedGenerationMs = 1000; proxy.speedSamples = 1
         let combined = AIUsageHistorySpeed([r,proxy])
         #expect(combined.measuredRate == 300)
         #expect(combined.nativeTextRate == 100)
+        #expect(combined.text == "≈240.0")
+        #expect(combined.explanation.contains("路由生成速度 300.0"))
+
+        r.estimatedSpeedOutputTokens = nil
+        r.estimatedSpeedDurationMs = nil
+        r.estimatedSpeedSamples = nil
+        let generationOnly = AIUsageHistorySpeed([r,proxy])
+        #expect(generationOnly.text == "—")
+        #expect(!generationOnly.hasValue)
+        #expect(generationOnly.explanation.contains("纯文本流式速度 100.0"))
     }
 
     @Test @MainActor func failedNativeRefreshPreservesPreviouslyMeasuredSamples() throws {

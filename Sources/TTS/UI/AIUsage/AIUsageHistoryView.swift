@@ -284,7 +284,7 @@ struct AIUsageHistoryView: View {
                 tableCell("缓存命中", width: 86)
                 tableCell(detailTab == "months" ? "Tokens" : "Tokens ↓", width: 90)
                 tableCell("速度（tok/s）", width: 96)
-                    .help("输出 Tokens 合计除以对应耗时合计。≈ 为含等待的整体速率；文本表示 Antigravity 原生文本流式速度（不含思考、首字等待）。悬停数值可查看样本范围。")
+                    .help("统一口径：输出 Tokens 合计 ÷ 对应总耗时合计（含等待），以 ≈ 显示。缺少总耗时则显示 —；悬停可查看计时来源、样本范围及纯生成速度。")
                 tableCell("成本", width: 90)
             }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 32).background(HistoryStyle.muted)
             if detailRows.isEmpty {
@@ -354,7 +354,7 @@ struct AIUsageHistoryView: View {
             DisclosureGroup("统计口径", isExpanded: $showNotes) {
                 Text("Tokens 含缓存命中与缓存写入，不等于独立文字量。CC Switch 的成本来自模型价格估算，未配置价格的模型可能未计价；Cursor 的 Included 表示套餐内调用，未提供美元金额，成本列以 — 显示。这里的成本不是订阅实付。Cursor / Grok Bot 是账号记录，可包含云端及其他设备；Mac / Windows 是 CC Switch 的本机记录，复制过的会话可能重叠。")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                Text("速度只用有计时的输出样本计算，不包含输入和缓存 Tokens。Antigravity 的“文本”速度用原生 streaming_duration，不含思考或首字等待；≈ 是包含等待的整体速率，Antigravity 用原生首字延迟加流式时长，其他会话用日志估算。不同口径分开计算。归档中缺失计时的记录不推算速度；按工具入口分组，无法识别具体任务或子 Agent。")
+                Text("速度主列统一为输出 Tokens 合计 ÷ 对应总耗时合计（含等待），不含输入与缓存，标记 ≈。Antigravity 的输出含思考，耗时用原生首字等待加流式时长；Codex 等会话使用日志估算的总耗时，计时精度仍有差异。纯文本流式和扣除首字等待的生成速度仅在悬停说明中补充。缺少总耗时不以其他口径替代；按工具入口分组，无法识别具体任务或子 Agent。")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.font(.system(size: 10)).foregroundStyle(.secondary)
         }
