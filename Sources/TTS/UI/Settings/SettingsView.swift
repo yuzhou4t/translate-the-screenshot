@@ -508,13 +508,12 @@ struct SettingsView: View {
                 }
                 if viewModel.credentialsLocked {
                     Button("解锁已保存密钥") { viewModel.unlockSelectedCredentials() }
-                    Text("钥匙串需要授权。切换服务商不会自动弹窗；如系统提供“始终允许”，可减少同签名更新后的询问。未解锁时保存配置会保留原密钥。")
+                    Text("可直接输入新密钥；留空会保留已保存的密钥。只有查看旧密钥才需要解锁，保存新密钥时 macOS 仍可能要求授权。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 if config.id != .volcengine {
                     SettingsSecureField(title: "API Key", placeholder: "保存在 macOS Keychain", text: $viewModel.apiKey)
-                        .disabled(viewModel.credentialsLocked)
                 }
 
                 if !viewModel.supportsModelDiscovery {
@@ -523,7 +522,6 @@ struct SettingsView: View {
                     placeholder: "保存在 macOS Keychain",
                     text: $viewModel.secretKey
                 )
-                .disabled(viewModel.credentialsLocked)
                 }
             }
 
@@ -1355,7 +1353,8 @@ final class SettingsViewModel: ObservableObject {
         config.timeout = timeout
 
         do {
-            if !credentialsLocked, let apiKeyRef = config.apiKeyRef {
+            if let apiKeyRef = config.apiKeyRef,
+               !credentialsLocked || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     try keychainService.deleteAPIKey(account: apiKeyRef)
                 } else {
@@ -1364,7 +1363,8 @@ final class SettingsViewModel: ObservableObject {
             }
 
             let secretKeyAccount = "\(config.id.rawValue).secretKey"
-            if !credentialsLocked && !supportsModelDiscovery {
+            if !supportsModelDiscovery,
+               !credentialsLocked || !secretKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if secretKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     try keychainService.deleteAPIKey(account: secretKeyAccount)
                 } else {
