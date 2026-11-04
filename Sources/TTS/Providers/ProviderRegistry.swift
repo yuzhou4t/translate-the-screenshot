@@ -84,7 +84,7 @@ final class ProviderRegistry {
 
             return OpenAICompatibleProvider(
                 endpoint: endpoint,
-                model: modelOverride ?? config.model ?? "gpt-4o-mini",
+                model: modelOverride ?? config.model ?? "gpt-6-luna",
                 apiKey: apiKey,
                 timeout: config.timeout
             )
@@ -232,7 +232,7 @@ final class ProviderRegistry {
                 id: .glm4Flash,
                 displayName: config.displayName,
                 endpoint: endpoint,
-                model: modelOverride ?? config.model ?? "glm-4-flash-250414",
+                model: modelOverride ?? config.model ?? "glm-5.3-flash",
                 apiKey: apiKey,
                 timeout: config.timeout
             )
@@ -251,7 +251,7 @@ final class ProviderRegistry {
                 id: .siliconFlow,
                 displayName: config.displayName,
                 endpoint: endpoint,
-                model: modelOverride ?? config.model ?? "Qwen/Qwen2.5-7B-Instruct",
+                model: modelOverride ?? config.model ?? "Qwen/Qwen3.8-27B",
                 apiKey: apiKey,
                 timeout: config.timeout
             )
@@ -270,7 +270,7 @@ final class ProviderRegistry {
                 id: .deepSeek,
                 displayName: config.displayName,
                 endpoint: endpoint,
-                model: modelOverride ?? config.model ?? "deepseek-chat",
+                model: modelOverride ?? config.model ?? "deepseek-flash",
                 apiKey: apiKey,
                 timeout: config.timeout
             )
@@ -285,7 +285,7 @@ final class ProviderRegistry {
                 id: .gemini,
                 displayName: config.displayName,
                 endpoint: config.endpoint,
-                model: modelOverride ?? config.model ?? "gemini-2.5-flash",
+                model: modelOverride ?? config.model ?? "gemini-3.8-flash",
                 apiKey: apiKey,
                 timeout: config.timeout
             )

@@ -166,6 +166,12 @@ struct AIUsageSettingsView: View {
                     )
                 }
 
+                if !viewModel.lockedCredentialAccounts.isEmpty {
+                    Button("解锁已保存的监控密钥") { viewModel.unlockCredentials() }
+                    Text("打开设置不会自动请求钥匙串授权；未解锁且留空的密钥会保留。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     if !viewModel.statusMessage.isEmpty {
                         Text(viewModel.statusMessage)
@@ -292,6 +298,7 @@ private struct MenuQuickActionPreferenceRow: View {
 final class AIUsageSettingsViewModel: ObservableObject {
     @Published var providerPreferences: [AIUsageProviderPreference] = []
     @Published var quickActionPreferences: [MenuQuickActionPreference] = []
+    @Published var lockedCredentialAccounts: Set<String> = []
     @Published var deepSeekUsageAPIKey = ""
     @Published var miniMaxUsageAPIKey = ""
     @Published var deepSeekUsesTranslationKey = true
@@ -322,12 +329,26 @@ final class AIUsageSettingsViewModel: ObservableObject {
         quickActionPreferences = settingsStore.quickActionPreferences
         deepSeekUsesTranslationKey = settingsStore.settings.deepSeekUsesTranslationKey
         miniMaxRegion = settingsStore.settings.miniMaxRegion
-        deepSeekUsageAPIKey = (try? keychainService.loadAPIKey(
-            account: AIUsageProviderRegistry.deepSeekUsageKeyAccount
-        )) ?? ""
-        miniMaxUsageAPIKey = (try? keychainService.loadAPIKey(
-            account: AIUsageProviderRegistry.miniMaxUsageKeyAccount
-        )) ?? ""
+        loadCredentials(allowInteraction: false)
+    }
+
+    func unlockCredentials() {
+        loadCredentials(allowInteraction: true)
+    }
+
+    private func loadCredentials(allowInteraction: Bool) {
+        func read(_ account: String) -> String {
+            do {
+                let value = try keychainService.loadAPIKey(account: account, allowInteraction: allowInteraction) ?? ""
+                lockedCredentialAccounts.remove(account)
+                return value
+            } catch {
+                lockedCredentialAccounts.insert(account)
+                return ""
+            }
+        }
+        deepSeekUsageAPIKey = read(AIUsageProviderRegistry.deepSeekUsageKeyAccount)
+        miniMaxUsageAPIKey = read(AIUsageProviderRegistry.miniMaxUsageKeyAccount)
     }
 
     func configurationStatus(for id: AIUsageProviderID) -> String {
@@ -389,6 +410,8 @@ final class AIUsageSettingsViewModel: ObservableObject {
 
     private func saveKey(_ value: String, account: String) throws {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An unread key must never be interpreted as a request to delete it.
+        if lockedCredentialAccounts.contains(account), trimmed.isEmpty { return }
         if trimmed.isEmpty {
             try keychainService.deleteAPIKey(account: account)
         } else {

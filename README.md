@@ -135,6 +135,16 @@ TTS 支持多种翻译服务和 AI 服务商：
 
 API Key 保存到 macOS Keychain 中，不会明文写入项目文件。你可以在设置页中管理不同服务商的 API Key、Endpoint 和模型名称。
 
+### OpenAI API 与模型选择
+
+在“设置 → 翻译服务 → OpenAI 兼容接口”点击“使用 OpenAI 官方地址与推荐模型”，填写 OpenAI Platform 的 API Key，选择模型，保存后设为默认。API 计费与 ChatGPT 订阅分开。
+
+内置模型目录于 **2026-11-04** 核对：[OpenAI](https://developers.openai.com/api/docs/guides/latest-model)、[智谱](https://docs.bigmodel.cn/cn/guide/start/model-overview)、[硅基流动](https://www.siliconflow.cn/models)、[DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/)、[Gemini](https://ai.google.dev/gemini-api/docs/models)。提供 GPT-6 Luna、GPT-6.1 Terra / Sol、GPT-6 Astra，以及各服务商的新模型。旧的已保存选择不会被自动替换。
+
+支持以上五类 AI 服务“从服务商获取模型”，使用当前填写的地址和 Key 请求模型列表；不支持列表接口时仍可手动填写模型 ID。服务返回的列表不等于当前账号一定有调用权限；“测试连接”会使用所选模型发起一次简短请求，产生少量 API 用量，不走备用服务、不改变默认服务。OpenAI 兼容接口接受基础地址、`/v1` 或完整 Chat Completions 地址。仅支持 Responses 的模型不能通过此适配器使用。
+
+设置页和监控凭据页默认无弹窗读取钥匙串。需要授权时显示解锁按钮；未解锁的密钥在保存配置时会保留，避免将空白字段误认为删除。授权后的密钥只在当前进程中缓存。若系统提供“始终允许”，可由用户选择以减少后续询问。本机更新需沿用 `TTS Local Code Signing` 证书、应用标识与安装路径；更换证书、安装不同签名版本或钥匙串被锁定时，macOS 仍可能要求密码。
+
 ### 轻量翻译配置
 
 文字翻译统一使用一个全局默认服务商和模型，并可配置一个全局备用服务。主服务不可用时最多尝试一次备用服务，不做按场景定制或复杂评分路由。

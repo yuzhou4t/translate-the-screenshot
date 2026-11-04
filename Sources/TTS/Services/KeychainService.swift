@@ -79,6 +79,10 @@ final class KeychainService {
     }
 
     func loadAPIKey(account: String) throws -> String? {
+        try loadAPIKey(account: account, allowInteraction: true)
+    }
+
+    func loadAPIKey(account: String, allowInteraction: Bool) throws -> String? {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         if let apiKey = sessionAPIKeys[account] { return apiKey }
@@ -86,19 +90,22 @@ final class KeychainService {
         if let keychainReader {
             apiKey = try keychainReader(account)
         } else {
-            apiKey = try readStoredAPIKey(account: account)
+            apiKey = try readStoredAPIKey(account: account, allowInteraction: allowInteraction)
         }
         if let apiKey { sessionAPIKeys[account] = apiKey }
         return apiKey
     }
 
-    private func readStoredAPIKey(account: String) throws -> String? {
+    private func readStoredAPIKey(account: String, allowInteraction: Bool) throws -> String? {
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
+        if !allowInteraction {
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        }
         var result: AnyObject?
-        let status = try KeychainInteractionGate.perform(allowInteraction: true) {
+        let status = try KeychainInteractionGate.perform(allowInteraction: allowInteraction) {
             SecItemCopyMatching(query as CFDictionary, &result)
         }
         if status == errSecItemNotFound {
@@ -108,7 +115,8 @@ final class KeychainService {
                 return nil
             }
 
-            try saveAPIKey(cached, account: account)
+            // Migrate legacy data only during an explicit interactive operation.
+            if allowInteraction { try saveAPIKey(cached, account: account) }
             return cached
         }
 

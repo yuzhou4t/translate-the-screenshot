@@ -79,7 +79,7 @@ struct OpenAICompatibleProvider: PromptCompletionProvider {
         userPrompt: String,
         temperature: Double
     ) async throws -> String {
-        var urlRequest = URLRequest(url: endpoint)
+        var urlRequest = URLRequest(url: try Self.chatEndpoint(endpoint))
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = timeout
         urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -97,11 +97,11 @@ struct OpenAICompatibleProvider: PromptCompletionProvider {
                     content: userPrompt
                 )
             ],
-            temperature: temperature,
+            temperature: usesModernReasoningModel ? nil : temperature,
             reasoning: usesOpenRouterGPTOSS
                 ? ChatCompletionRequest.Reasoning(effort: "minimal", exclude: true)
                 : nil,
-            reasoningEffort: usesLowReasoningGPTOSS ? "low" : nil
+            reasoningEffort: usesModernReasoningModel || usesLowReasoningGPTOSS ? "low" : nil
         )
         urlRequest.httpBody = try JSONEncoder().encode(body)
 
@@ -146,6 +146,30 @@ struct OpenAICompatibleProvider: PromptCompletionProvider {
         }
     }
 
+    static func chatEndpoint(_ endpoint: URL) throws -> URL {
+        guard let scheme = endpoint.scheme?.lowercased(),
+              ["https", "http"].contains(scheme), endpoint.host != nil,
+              endpoint.user == nil, endpoint.password == nil else {
+            throw TranslationProviderError.invalidEndpoint
+        }
+        let path = endpoint.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty {
+            return endpoint.appendingPathComponent("v1/chat/completions")
+        }
+        if path.hasSuffix("v1") {
+            return endpoint.appendingPathComponent("chat/completions")
+        }
+        return endpoint
+    }
+
+    private var usesModernReasoningModel: Bool {
+        let name = model.lowercased().split(separator: "/").last.map(String.init) ?? ""
+        return name.hasPrefix("gpt-5") || name.hasPrefix("gpt-6")
+            || name == "o1" || name.hasPrefix("o1-")
+            || name == "o3" || name.hasPrefix("o3-")
+            || name == "o4" || name.hasPrefix("o4-")
+    }
+
     private var usesOpenRouterGPTOSS: Bool {
         endpoint.host?.lowercased() == "openrouter.ai"
             && model.lowercased().contains("/gpt-oss-")
@@ -179,7 +203,7 @@ private struct ChatCompletionRequest: Encodable {
 
     var model: String
     var messages: [ChatMessage]
-    var temperature: Double
+    var temperature: Double?
     var reasoning: Reasoning?
     var reasoningEffort: String?
 

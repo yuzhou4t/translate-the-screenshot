@@ -62,7 +62,7 @@ struct GeminiProvider: PromptCompletionProvider {
                 )
             ],
             generationConfig: .init(
-                temperature: temperature
+                temperature: model.hasPrefix("gemini-2.") ? temperature : nil
             )
         )
         return try await performGenerateContentRequest(body)
@@ -231,7 +231,7 @@ private struct GeminiContent: Encodable {
 }
 
 private struct GeminiGenerationConfig: Encodable {
-    var temperature: Double
+    var temperature: Double?
 }
 
 private struct GeminiPart: Encodable {

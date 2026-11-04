@@ -9,6 +9,7 @@ func runTranslationQualityRegressionChecks() async {
     await checkOpenAICompatibleProviderRetriesInvalidTranslationOnce()
     await checkOpenAICompatibleProviderStopsAfterOneQualityRetry()
     await checkGPTOSSProvidersUseLowReasoningEffort()
+    await checkModernOpenAIModelParameters()
     checkCodexSubscriptionConfigurationBoundary()
     await checkCodexSubscriptionProviderUsesLunaAndRetriesInvalidTranslation()
     await checkCodexSubscriptionWarmUpUsesOneShortRequest()
@@ -465,4 +466,24 @@ private final class OpenAITranslationURLProtocolStub: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+private func checkModernOpenAIModelParameters() async {
+    for model in ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-5.4-mini", "o3"] {
+        let responses = OpenAITranslationResponseQueue(["OK"])
+        let provider = makeOpenAITranslationTestProvider(
+            responses: responses, endpoint: URL(string: "https://api.openai.com/v1")!, model: model
+        )
+        let result = try! await provider.complete(systemPrompt: "Reply OK", userPrompt: "test", temperature: 0.2)
+        precondition(result == "OK")
+        let body = try! JSONSerialization.jsonObject(with: Data(responses.requestBodies[0].utf8)) as! [String: Any]
+        precondition(body["temperature"] == nil)
+        precondition(body["reasoning_effort"] as? String == "low")
+    }
+    let responses = OpenAITranslationResponseQueue(["OK"])
+    let provider = makeOpenAITranslationTestProvider(responses: responses, model: "gpt-4o-mini")
+    _ = try! await provider.complete(systemPrompt: "Reply OK", userPrompt: "test", temperature: 0.2)
+    let body = try! JSONSerialization.jsonObject(with: Data(responses.requestBodies[0].utf8)) as! [String: Any]
+    precondition(body["temperature"] as? Double == 0.2)
+    precondition(body["reasoning_effort"] == nil)
 }

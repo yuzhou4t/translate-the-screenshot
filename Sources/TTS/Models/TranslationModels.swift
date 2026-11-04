@@ -98,60 +98,36 @@ enum TranslationProviderID: String, Codable, CaseIterable, Identifiable {
             [.init(CodexSubscriptionProvider.modelID)]
         case .openAICompatible:
             [
-                .init("gpt-5.2"),
-                .init("gpt-5.2-pro"),
-                .init("gpt-5"),
-                .init("gpt-5-mini"),
-                .init("gpt-5-nano"),
-                .init("gpt-4.1"),
-                .init("gpt-4.1-mini"),
-                .init("gpt-4o"),
-                .init("gpt-4o-mini"),
-                .init("o4-mini")
+                .init("gpt-6-luna", label: "GPT-6 Luna · 快速 / 经济"),
+                .init("gpt-6.1-terra", label: "GPT-6.1 Terra · 高效"),
+                .init("gpt-6.1-sol", label: "GPT-6.1 Sol · 均衡"),
+                .init("gpt-6-astra", label: "GPT-6 Astra · 高质量"),
+                .init("gpt-4.1-mini", label: "gpt-4.1-mini · 旧版兼容")
             ]
         case .glm4Flash:
             [
-                .init("glm-4.7"),
-                .init("glm-4.7-flash"),
-                .init("glm-4.7-flashx"),
-                .init("glm-4.6"),
-                .init("glm-4.5"),
-                .init("glm-4.5-air"),
-                .init("glm-4.5-x"),
-                .init("glm-4.5-flash"),
-                .init("glm-z1-flash"),
-                .init("glm-z1-air"),
-                .init("glm-z1-airx"),
-                .init("glm-z1-flashx")
+                .init("glm-5.3-flash"),
+                .init("glm-5.3-flashx"),
+                .init("glm-5.3"),
+                .init("glm-5.2")
             ]
         case .siliconFlow:
             [
-                .init("deepseek-ai/DeepSeek-V3.2"),
-                .init("Pro/deepseek-ai/DeepSeek-V3.2"),
-                .init("deepseek-ai/DeepSeek-V3.1-Terminus"),
-                .init("deepseek-ai/DeepSeek-R1"),
-                .init("Pro/deepseek-ai/DeepSeek-R1"),
-                .init("moonshotai/Kimi-K2-Instruct-0905"),
-                .init("Pro/moonshotai/Kimi-K2-Instruct-0905"),
-                .init("Qwen/Qwen3.5-397B-A17B"),
-                .init("Qwen/Qwen2.5-32B-Instruct"),
-                .init("Qwen/Qwen2.5-14B-Instruct"),
-                .init("Qwen/Qwen2.5-7B-Instruct")
+                .init("Qwen/Qwen3.8-27B"),
+                .init("zai-org/GLM-5.3-Flash"),
+                .init("zai-org/GLM-5.3"),
+                .init("deepseek-ai/DeepSeek-V4.1-Flash")
             ]
         case .deepSeek:
             [
-                .init("deepseek-v4-flash", label: "deepseek-v4-flash / DeepSeek-V4-Flash"),
-                .init("deepseek-v4-pro", label: "deepseek-v4-pro / DeepSeek-V4-Pro"),
-                .init("deepseek-chat", label: "deepseek-chat / 兼容别名（当前对应 V4-Flash 非思考）"),
-                .init("deepseek-reasoner", label: "deepseek-reasoner / 兼容别名（当前对应 V4-Flash 思考）")
+                .init("deepseek-flash", label: "DeepSeek-V4.1-Flash · 当前别名"),
+                .init("deepseek-v4-pro", label: "DeepSeek-V4-Pro")
             ]
         case .gemini:
             [
-                .init("gemini-2.5-pro"),
-                .init("gemini-2.5-flash"),
-                .init("gemini-2.5-flash-lite"),
-                .init("gemini-2.5-flash-preview-09-2025"),
-                .init("gemini-2.5-flash-lite-preview-09-2025")
+                .init("gemini-3.8-flash"),
+                .init("gemini-3.5-flash-lite"),
+                .init("gemini-4-argon")
             ]
         case .appleTranslation, .myMemory, .deepL, .google, .bing, .baidu, .tencent, .volcengine, .localOCR:
             []
@@ -233,7 +209,7 @@ struct ProviderConfig: Identifiable, Codable, Equatable {
         appID: nil,
         secretKey: nil,
         timeout: 30,
-        model: "gpt-4o-mini",
+        model: "gpt-6-luna",
         shouldFallbackOnAuthFailure: true
     )
 
@@ -292,16 +268,16 @@ struct ProviderConfig: Identifiable, Codable, Equatable {
             model = "cn-north-1"
         case .glm4Flash:
             endpoint = URL(string: "https://open.bigmodel.cn/api/paas/v4/chat/completions")
-            model = "glm-4-flash-250414"
+            model = "glm-5.3-flash"
         case .siliconFlow:
             endpoint = URL(string: "https://api.siliconflow.cn/v1/chat/completions")
-            model = "Qwen/Qwen2.5-7B-Instruct"
+            model = "Qwen/Qwen3.8-27B"
         case .deepSeek:
             endpoint = URL(string: "https://api.deepseek.com/chat/completions")
-            model = "deepseek-v4-flash"
+            model = "deepseek-flash"
         case .gemini:
-            endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
-            model = "gemini-2.5-flash"
+            endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
+            model = "gemini-3.8-flash"
         case .codexSubscription:
             endpoint = nil
             model = CodexSubscriptionProvider.modelID
@@ -438,7 +414,7 @@ struct AppConfiguration: Codable, Equatable {
     static let `default` = AppConfiguration(
         providerID: .myMemory,
         openAICompatibleEndpoint: URL(string: "https://api.openai.com/v1/chat/completions")!,
-        openAICompatibleModel: "gpt-4o-mini",
+        openAICompatibleModel: "gpt-6-luna",
         targetLanguage: "zh-CN",
         translationDirection: .autoToChinese,
         providerConfigs: [.openAICompatibleDefault, .codexSubscriptionDefault, .myMemoryDefault],
