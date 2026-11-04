@@ -43,6 +43,7 @@ enum SettingsTab: Hashable {
 struct SettingsView: View {
     @StateObject var viewModel: SettingsViewModel
     @StateObject var aiUsageViewModel: AIUsageSettingsViewModel
+    @State private var confirmAPIKeyDeletion = false
 
     var body: some View {
         ZStack {
@@ -514,6 +515,17 @@ struct SettingsView: View {
                 }
                 if config.id != .volcengine {
                     SettingsSecureField(title: "API Key", placeholder: "保存在 macOS Keychain", text: $viewModel.apiKey)
+                    HStack {
+                        Button("清空输入") { viewModel.clearAPIKeyInput() }
+                        Button("删除已保存 API Key", role: .destructive) { confirmAPIKeyDeletion = true }
+                            .alert("删除当前服务商的已保存 API Key？", isPresented: $confirmAPIKeyDeletion) {
+                                Button("取消", role: .cancel) {}
+                                Button("删除", role: .destructive) { viewModel.deleteSelectedAPIKey() }
+                            } message: {
+                                Text("只删除 TTS 钥匙串中的密钥，不会撤销服务商平台上的 API Key。之后需要重新填写才能调用。")
+                            }
+                    }
+                    .disabled(viewModel.isCheckingProvider)
                 }
 
                 if !viewModel.supportsModelDiscovery {
@@ -1317,6 +1329,24 @@ final class SettingsViewModel: ObservableObject {
                   endpoint.trimmingCharacters(in: .whitespacesAndNewlines) == url.absoluteString,
                   apiKey.trimmingCharacters(in: .whitespacesAndNewlines) == key else { return }
             status("连接成功：\(modelID)。保存当前服务商后可设为默认。", isError: false)
+        } catch {
+            status(error.localizedDescription, isError: true)
+        }
+    }
+
+    func clearAPIKeyInput() {
+        apiKey = ""
+        remoteModels = []
+        status("已清空输入。要移除钥匙串中的旧密钥，请点击“删除已保存 API Key”。", isError: false)
+    }
+
+    func deleteSelectedAPIKey() {
+        guard let config = selectedProviderConfig, let ref = config.apiKeyRef else { return }
+        do {
+            try keychainService.deleteAPIKey(account: ref)
+            loadSelectedCredentials(allowInteraction: false)
+            remoteModels = []
+            status("已删除 \(config.displayName) 在 TTS 中保存的 API Key。", isError: false)
         } catch {
             status(error.localizedDescription, isError: true)
         }

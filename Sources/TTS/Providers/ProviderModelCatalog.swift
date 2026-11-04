@@ -63,6 +63,12 @@ struct ProviderModelCatalog {
         let request = try request(providerID: providerID, endpoint: endpoint, apiKey: apiKey)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw TranslationProviderError.invalidResponse }
+        if response.statusCode == 401 {
+            throw TranslationProviderError.authenticationFailed("\(request.url?.host ?? "服务商") 鉴权失败（HTTP 401）。请填写该平台的有效 API Key；账户余额不代表密钥有效。")
+        }
+        if response.statusCode == 403 {
+            throw TranslationProviderError.authenticationFailed("\(request.url?.host ?? "服务商") 拒绝访问（HTTP 403）。请检查 Key 权限、项目权限或地区限制。")
+        }
         guard (200..<300).contains(response.statusCode) else {
             throw TranslationProviderError.providerMessage("获取模型失败（HTTP \(response.statusCode)）。请检查 Key、地址和服务商是否支持模型列表。")
         }
