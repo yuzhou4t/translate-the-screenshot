@@ -3,8 +3,19 @@ import Foundation
 
 struct AntiGravityUsageProvider: AIUsageProvider {
     let id: AIUsageProviderID = .gemini
+    static let cliSource = "Antigravity CLI"
 
     func fetchUsage() async throws -> AIUsageSnapshot {
+        do {
+            return try await fetchDesktopUsage()
+        } catch {
+            try Task.checkCancellation()
+            guard let binary = AIUsageBinaryLocator.antiGravityCLI() else { throw error }
+            return try await Self.fetchCLIUsage(binary: binary)
+        }
+    }
+
+    private func fetchDesktopUsage() async throws -> AIUsageSnapshot {
         let processOutput: String
         do {
             processOutput = try await AIUsageCommandRunner.run(
@@ -33,8 +44,11 @@ struct AntiGravityUsageProvider: AIUsageProvider {
         }
 
         var lastFailure: AIUsageFailure?
+        var hasLegacyService = false
         for process in processes {
-            let endpoints = await Self.endpoints(for: process)
+            guard let csrfToken = process.csrfToken else { continue }
+            hasLegacyService = true
+            let endpoints = await Self.endpoints(for: process, csrfToken: csrfToken)
             guard !endpoints.isEmpty else {
                 lastFailure = .unavailable("AntiGravity 已打开，但本地额度服务暂不可用。")
                 continue
@@ -71,7 +85,85 @@ struct AntiGravityUsageProvider: AIUsageProvider {
                 }
             }
         }
+        guard hasLegacyService else {
+            throw AIUsageFailure.notConfigured("此版本需通过 Antigravity CLI 查询额度，请安装并登录 agy。")
+        }
         throw lastFailure ?? .unavailable("AntiGravity 暂时未返回可显示额度。")
+    }
+
+    private static func fetchCLIUsage(binary: String) async throws -> AIUsageSnapshot {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("tts-agy-\(UUID().uuidString)", isDirectory: true)
+        var environment = ProcessInfo.processInfo.environment
+        environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        do {
+            let output = try await AIUsageCommandRunner.run(
+                executable: binary, arguments: ["--version"], timeout: 3, environment: environment
+            )
+            let version = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Antigravity CLI introduced the non-interactive /usage command in 1.1.11.
+            guard version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil,
+                  version.compare("1.1.11", options: .numeric) != .orderedAscending else {
+                throw AIUsageFailure.notConfigured("请更新 Antigravity CLI 后刷新额度。")
+            }
+
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            // A refresh can use an existing CLI login. Start sign-in explicitly from a terminal.
+            try FileManager.default.createSymbolicLink(
+                at: directory.appendingPathComponent("open"),
+                withDestinationURL: URL(fileURLWithPath: "/usr/bin/false")
+            )
+            environment["BROWSER"] = "/usr/bin/false"
+            environment["PATH"] = directory.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+            let report = try await AIUsageCommandRunner.run(
+                executable: binary,
+                arguments: [
+                    "--log-file", "/dev/null", "--print-timeout", "15s",
+                    "--settings", #"{"disableSlashCommands":false}"#,
+                    "--output-format", "json", "--print", "/usage",
+                ],
+                timeout: 20,
+                environment: environment,
+                workingDirectory: directory
+            )
+            return try parseCLIUsage(data: Data(report.utf8), now: .now)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch AIUsageCommandError.timeout {
+            throw AIUsageFailure.timeout()
+        } catch let failure as AIUsageFailure {
+            throw failure
+        } catch {
+            throw AIUsageFailure.unavailable("无法读取 Antigravity CLI 额度，请在终端运行 agy 检查登录。")
+        }
+    }
+
+    static func parseCLIUsage(data: Data, now: Date) throws -> AIUsageSnapshot {
+        guard let report = try? JSONDecoder().decode(CLIUsageReport.self, from: data),
+              report.status == "SUCCESS", report.command?.name == "usage",
+              let groups = report.command?.data?.groups else {
+            throw AIUsageFailure.unavailable("Antigravity CLI 未返回额度，请在终端运行 agy 检查登录和版本。")
+        }
+        let metrics = groups.flatMap { group in
+            group.buckets.compactMap { bucket -> AIUsageMetric? in
+                guard bucket.disabled != true,
+                      let fraction = bucket.remainingFraction, (0...1).contains(fraction) else { return nil }
+                return .quotaWindow(
+                    label: metricLabel(group: group.name, bucket: bucket.window ?? bucket.name),
+                    remainingFraction: fraction,
+                    resetsAt: bucket.resetTime.flatMap(parseDate)
+                )
+            }
+        }
+        guard !metrics.isEmpty else {
+            throw AIUsageFailure.unavailable("Antigravity CLI 未返回可显示配额。")
+        }
+        return AIUsageSnapshot(
+            providerID: .gemini, metrics: metrics, planName: nil, source: cliSource, updatedAt: now
+        )
     }
 
     static func parseQuotaSummary(data: Data, now: Date) throws -> AIUsageSnapshot {
@@ -214,14 +306,14 @@ struct AntiGravityUsageProvider: AIUsageProvider {
         }
     }
 
-    private static func endpoints(for process: LocalProcess) async -> [Endpoint] {
+    private static func endpoints(for process: LocalProcess, csrfToken: String) async -> [Endpoint] {
         var endpoints: [Endpoint] = []
         if let port = process.extensionPort {
             if let token = process.extensionToken, !token.isEmpty {
                 endpoints.append(Endpoint(scheme: "http", port: port, csrfToken: token))
             }
-            if process.extensionToken != process.csrfToken {
-                endpoints.append(Endpoint(scheme: "http", port: port, csrfToken: process.csrfToken))
+            if process.extensionToken != csrfToken {
+                endpoints.append(Endpoint(scheme: "http", port: port, csrfToken: csrfToken))
             }
         }
 
@@ -231,7 +323,7 @@ struct AntiGravityUsageProvider: AIUsageProvider {
             timeout: 3
         ) {
             for port in listeningPorts(from: output) {
-                endpoints.append(Endpoint(scheme: "https", port: port, csrfToken: process.csrfToken))
+                endpoints.append(Endpoint(scheme: "https", port: port, csrfToken: csrfToken))
             }
         }
 
@@ -254,13 +346,10 @@ struct AntiGravityUsageProvider: AIUsageProvider {
             let isAntiGravity = lower.contains("antigravity.app/")
                 || lower.contains("/antigravity/")
                 || (lower.contains("--app_data_dir") && lower.contains("antigravity"))
-            guard isLanguageServer, isAntiGravity,
-                  let csrfToken = extractFlag("--csrf_token", from: command) else {
-                return nil
-            }
+            guard isLanguageServer, isAntiGravity else { return nil }
             return LocalProcess(
                 pid: pid,
-                csrfToken: csrfToken,
+                csrfToken: extractFlag("--csrf_token", from: command),
                 extensionPort: extractFlag("--extension_server_port", from: command).flatMap(Int.init),
                 extensionToken: extractFlag("--extension_server_csrf_token", from: command)
             )
@@ -347,9 +436,9 @@ struct AntiGravityUsageProvider: AIUsageProvider {
     private static func metricLabel(group: String?, bucket: String?) -> String {
         let groupName: String
         let lowerGroup = group?.lowercased() ?? ""
-        if lowerGroup.contains("gemini") {
+        if lowerGroup == "gemini models" || lowerGroup == "gemini" {
             groupName = "Gemini"
-        } else if lowerGroup.contains("claude") || lowerGroup.contains("gpt") {
+        } else if lowerGroup == "claude and gpt models" || lowerGroup == "claude / gpt" {
             groupName = "Claude / GPT"
         } else {
             groupName = group?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "模型"
@@ -383,7 +472,7 @@ struct AntiGravityUsageProvider: AIUsageProvider {
 extension AntiGravityUsageProvider {
     struct LocalProcess: Equatable {
         var pid: Int
-        var csrfToken: String
+        var csrfToken: String?
         var extensionPort: Int?
         var extensionToken: String?
     }
@@ -404,6 +493,39 @@ extension AntiGravityUsageProvider {
         var remainingFraction: Double
         var resetDate: Date?
     }
+}
+
+private struct CLIUsageReport: Decodable {
+    struct Command: Decodable {
+        struct Payload: Decodable {
+            var groups: [Group]
+        }
+
+        var name: String
+        var data: Payload?
+    }
+
+    struct Group: Decodable {
+        var name: String
+        var buckets: [Bucket]
+    }
+
+    struct Bucket: Decodable {
+        var name: String?
+        var window: String?
+        var disabled: Bool?
+        var remainingFraction: Double?
+        var resetTime: String?
+
+        enum CodingKeys: String, CodingKey {
+            case name, window, disabled
+            case remainingFraction = "remaining_fraction"
+            case resetTime = "reset_time"
+        }
+    }
+
+    var status: String
+    var command: Command?
 }
 
 private struct QuotaSummaryResponse: Decodable {
@@ -588,16 +710,20 @@ private enum AIUsageCommandRunner {
     static func run(
         executable: String,
         arguments: [String],
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        environment: [String: String]? = nil,
+        workingDirectory: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
     ) async throws -> String {
         try await Task.detached(priority: .utility) {
             let process = Process()
             let outputPipe = Pipe()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
+            process.environment = environment
+            process.standardInput = FileHandle.nullDevice
             process.standardOutput = outputPipe
             process.standardError = FileHandle.nullDevice
-            process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            process.currentDirectoryURL = workingDirectory
             do {
                 try process.run()
             } catch {

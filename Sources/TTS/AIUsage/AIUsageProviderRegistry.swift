@@ -27,7 +27,7 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
         .init(id: .cursor, setupSummary: "读取 Cursor 当前账号的套餐与按量付费用量"),
         .init(id: .deepSeek, setupSummary: "使用监控专用 Key，或复用翻译服务 Key"),
         .init(id: .miniMax, setupSummary: "使用 MiniMax Coding Plan API Key"),
-        .init(id: .gemini, setupSummary: "读取本机 AntiGravity 登录态与模型配额"),
+        .init(id: .gemini, setupSummary: "读取 AntiGravity 桌面端或 CLI 登录账号的模型额度"),
     ]
 
     private let settingsStore: AIUsageSettingsStore
@@ -62,7 +62,7 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
         if keychainService.containsAPIKey(account: Self.miniMaxUsageKeyAccount) {
             detected.insert(.miniMax)
         }
-        if AIUsageBinaryLocator.antiGravityApplication() != nil {
+        if AIUsageBinaryLocator.antiGravityApplication() != nil || AIUsageBinaryLocator.antiGravityCLI() != nil {
             detected.insert(.gemini)
         }
         return detected
@@ -96,8 +96,11 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
                 ? "已保存 Coding Plan Key"
                 : "未配置 Coding Plan Key"
         case .gemini:
+            if AIUsageBinaryLocator.antiGravityCLI() != nil {
+                return "已检测到 Antigravity CLI；桌面额度读取失败时使用 CLI 登录账号"
+            }
             return AIUsageBinaryLocator.antiGravityApplication() == nil
-                ? "未安装 AntiGravity"
+                ? "未安装 AntiGravity 桌面端或 CLI"
                 : "已检测到 AntiGravity；打开后读取本地额度"
         }
     }
@@ -133,8 +136,8 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
                 region: settingsStore.settings.miniMaxRegion
             )
         case .gemini:
-            guard AIUsageBinaryLocator.antiGravityApplication() != nil else {
-                throw AIUsageFailure.notConfigured("请先安装 AntiGravity。")
+            guard AIUsageBinaryLocator.antiGravityApplication() != nil || AIUsageBinaryLocator.antiGravityCLI() != nil else {
+                throw AIUsageFailure.notConfigured("请先安装并登录 Antigravity CLI 或桌面端。")
             }
             return AntiGravityUsageProvider()
         }

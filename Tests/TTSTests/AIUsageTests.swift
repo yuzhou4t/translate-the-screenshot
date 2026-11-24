@@ -531,13 +531,54 @@ struct AIUsageTests {
         let output = """
         321 /Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos --csrf_token secret-value --extension_server_port 4567 --extension_server_csrf_token extension-secret
         654 /usr/bin/unrelated --csrf_token ignore-me
+        987 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --read_host_bridge_token_from_stdin
         """
 
         let processes = AntiGravityUsageProvider.processes(from: output)
 
-        #expect(processes.count == 1)
-        #expect(processes[0].pid == 321)
-        #expect(processes[0].extensionPort == 4567)
+        #expect(processes.map(\.pid) == [321, 987])
+        #expect(processes.first?.extensionPort == 4567)
+        #expect(processes.last?.csrfToken == nil)
+    }
+
+    @Test("AntiGravity CLI usage preserves measured windows and separate model groups")
+    func antiGravityCLIParsing() throws {
+        let json = #"""
+        {
+          "status": "SUCCESS",
+          "command": {
+            "name": "usage",
+            "data": {"groups": [
+              {"name": "Gemini Models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.5928, "reset_time": "2026-12-01T00:00:00Z"},
+                {"window": "5h", "remaining_fraction": 0},
+                {"window": "future", "disabled": true, "remaining_fraction": 1}
+              ]},
+              {"name": "Claude and GPT models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 1},
+                {"window": "5h"}
+              ]},
+              {"name": "Gemini 4 Argon", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.1}
+              ]}
+            ]}
+          }
+        }
+        """#
+        let snapshot = try AntiGravityUsageProvider.parseCLIUsage(data: Data(json.utf8), now: .now)
+        #expect(snapshot.source == AntiGravityUsageProvider.cliSource)
+        #expect(snapshot.planName == nil)
+        #expect(snapshot.metrics.map(\.label) == ["Gemini · 周", "Gemini · 5 小时", "Claude / GPT · 周", "Gemini 4 Argon · 周"])
+        #expect(snapshot.metrics.map(\.remainingFraction) == [0.5928, 0, 1, 0.1])
+        #expect(snapshot.metrics.first == .quotaWindow(
+            label: "Gemini · 周", remainingFraction: 0.5928,
+            resetsAt: ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z")
+        ))
+
+        let reportWithoutQuota = #"{"status":"SUCCESS","response":"No quota report"}"#
+        #expect(throws: AIUsageFailure.self) {
+            try AntiGravityUsageProvider.parseCLIUsage(data: Data(reportWithoutQuota.utf8), now: .now)
+        }
     }
 
     @Test("AntiGravity live acceptance uses the running local service when explicitly enabled")

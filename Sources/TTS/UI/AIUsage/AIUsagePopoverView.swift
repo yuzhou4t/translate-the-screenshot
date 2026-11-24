@@ -471,7 +471,11 @@ private struct AIUsageProviderRow: View {
 
                     HStack(spacing: 5) {
                         AIUsageCompactStateLabel(state: state)
-                        if let plan = state.snapshot?.planName, !plan.isEmpty {
+                        if state.snapshot?.source == AntiGravityUsageProvider.cliSource {
+                            Text("CLI 登录账号")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        } else if let plan = state.snapshot?.planName, !plan.isEmpty {
                             Text(plan)
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)

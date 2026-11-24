@@ -50,6 +50,19 @@ enum AIUsageBinaryLocator {
         ].first(where: { FileManager.default.fileExists(atPath: $0) })
     }
 
+    static func antiGravityCLI(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        firstExecutable(
+            named: "agy",
+            candidates: [
+                NSString(string: "~/.local/bin/agy").expandingTildeInPath,
+                "/opt/homebrew/bin/agy",
+                "/usr/local/bin/agy",
+            ],
+            environment: environment,
+            preferCandidates: true
+        )
+    }
+
     private static func firstExecutable(
         named name: String,
         candidates: [String],
