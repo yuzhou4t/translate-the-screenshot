@@ -29,6 +29,11 @@ def run():
         }
         env["PATH"] = windows + "\\System32;" + windows
         env["TTS_VERIFY_OUTPUT"] = str(BUILD / "windows-preview")
+        model = BUILD / "en_zh-1_9.argosmodel"
+        if model.is_file():
+            env["TTS_VERIFY_MODEL"] = str(model)
+        elif os.getenv("GITHUB_ACTIONS") == "true":
+            raise RuntimeError("Missing offline smoke-test fixture")
         env["LOCALAPPDATA"] = str(work / "fresh user")
         Path(env["LOCALAPPDATA"]).mkdir()
         check = subprocess.run(
@@ -53,7 +58,7 @@ def run():
             )
             raise RuntimeError(f"Packaged launcher exited with {check.returncode}")
         screens = list((BUILD / "windows-preview").glob("*.png"))
-        if len(screens) < 13:
+        if len(screens) < (15 if model.is_file() else 13):
             raise RuntimeError("Missing verification screenshots")
         if (Path(env["LOCALAPPDATA"]) / "TTS").exists():
             raise RuntimeError("Verification unexpectedly used a persistent user profile")

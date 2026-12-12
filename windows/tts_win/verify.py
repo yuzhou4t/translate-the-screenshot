@@ -46,6 +46,60 @@ def sample():
     return image
 
 
+def offline_roundtrip(ctx, screenshot, picture, archive):
+    """The published runtime must be able to install weights and translate in a Unicode profile."""
+    from . import offline
+    from .imaging import image_bytes
+
+    offline.install(ctx.settings.folder / "Models", "en_zh", archive)
+    ctx.settings.update(primary="local", backup="mymemory")
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("Offline translation tried to reach the network")
+
+    ctx.engine.send = no_network
+    w = ctx.action("input")
+    wait_until(lambda: w.isActiveWindow() and w.source.hasFocus(), "Input did not get focus")
+    w.source.setPlainText("The train will arrive at nine tomorrow morning.")
+    QTest.keyClick(w.source, Qt.Key_Return, Qt.ControlModifier)
+    wait_until(lambda: w.versions or w.go.text() == "翻译", "Offline translation timed out")
+    check(
+        w.versions and w.versions[0][0].provider == "local", "Offline translation failed: " + w.status.text()
+    )
+    check(any("\u4e00" <= c <= "\u9fff" for c in w.output.toPlainText()), "Expected a Chinese translation")
+    screenshot(w, "translated")
+    w.close()
+    ctx.settings.update(primary="mymemory", backup="")
+    w = ctx.received("local", picture, 0)
+    wait_until(lambda: not w.cancel.isEnabled(), "Image overlay timed out")
+    check(bool(w.translations) and w.output != picture, "Image overlay failed: " + w.status.text())
+    path = ctx.settings.folder / "覆盖结果.png"
+    path.write_bytes(image_bytes(w.output))
+    check(read_image(path).size() == picture.size(), "Incorrect PNG export size")
+    screenshot(w, "overlay")
+    w.close()
+
+
+def video_roundtrip(folder):
+    from .recording import Movie, SAMPLES
+    import av
+    import numpy as np
+
+    path = folder / "视频 sample.mp4"
+    frame = np.zeros((128, 256, 4), dtype=np.uint8)
+    audio = np.zeros((SAMPLES, 2), dtype=np.float32)
+    movie = Movie(path, frame.shape, True)
+    try:
+        for i in range(15):
+            frame[:, :, 1] = i * 10
+            movie.write(frame, audio)
+    finally:
+        movie.close()
+    with av.open(str(path)) as mp4:
+        check(len(list(mp4.decode(video=0))) == 15, "Unexpected MP4 frame count")
+        check(mp4.streams.audio[0].codec_context.name == "aac", "Missing MP4 audio")
+
+
 def verify():
     import av
     import ctranslate2
@@ -130,6 +184,10 @@ def verify():
                 )
             screenshot(ocr, "ocr")
             ocr.close()
+            package = os.environ.get("TTS_VERIFY_MODEL")
+            if package:
+                offline_roundtrip(ctx, screenshot, sample(), Path(package))
+            video_roundtrip(folder)
             settings = ctx.settings_window()
             for i, page in enumerate(PAGES):
                 settings.page(page)
