@@ -166,6 +166,19 @@ class FullClient(unittest.TestCase):
         with self.assertRaises(UserError):
             s.commit_profile(v, "openai", profile, "", True)
 
+    def test_shortcut_editor_can_reuse_registered_keys(self):
+        w = self.ctx.settings_window("快捷键")
+        with (
+            patch.object(self.ctx.keys, "registered", {15100: "input"}),
+            patch.object(self.ctx.keys, "clear") as clear,
+            patch.object(self.ctx.keys, "bind", return_value=[]) as bind,
+        ):
+            w.key_edits["selection"].setFocus()
+            wait_for(lambda: bool(clear.call_count))
+            w.nav.setFocus()
+            wait_for(lambda: bool(bind.call_count))
+            bind.assert_called_with(self.ctx.settings["keys"])
+
     def test_shortcut_rejection_keeps_old_registration(self):
         w = self.ctx.settings_window("快捷键")
         old = self.ctx.settings["keys"]

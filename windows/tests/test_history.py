@@ -69,6 +69,25 @@ class HistoryTests(unittest.TestCase):
             self.archive.store(second)
         self.assertEqual(self.archive.load()[0][0], first)
 
+    def test_existing_windows_device_roundtrip_is_not_double_counted(self):
+        import uuid
+
+        old = self.folder / "device-id.txt"
+        device = str(uuid.uuid4())
+        old.write_text(device)
+        self.archive.adopt_device(old)
+        self.archive.store(fixture(device))
+        export = self.folder / "windows-usage.json"
+        self.archive.export_local(export)
+        self.archive.import_file(export)
+        self.assertEqual(len(self.archive.load()[0]), 1)
+        old.write_text(str(uuid.uuid4()))
+        with self.assertRaisesRegex(UserError, "重复"):
+            self.archive.adopt_device(old)
+        with self.assertRaisesRegex(UserError, "目录"):
+            self.archive.export_local(self.archive.folder / "other.json")
+        self.assertEqual((self.archive.folder / "device-id.txt").read_text(), device)
+
     def test_unchanged_sources_are_reused(self):
         self.archive.store(fixture("a"))
         self.archive.store(fixture("b"))

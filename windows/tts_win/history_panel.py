@@ -123,6 +123,9 @@ class HistoryPanel(Window):
         menu.addAction("本机 CC Switch", lambda: self.load(self.archive.local))
         menu.addAction("Mac / Windows 统计文件…", lambda: self.choose_file(False))
         menu.addAction("Cursor / Grok Bot CSV…", lambda: self.choose_file(True))
+        menu.addSeparator()
+        menu.addAction("沿用旧版 Windows 设备 ID…", self.adopt_device)
+        menu.addAction("导出本机统计快照…", self.export_local)
         self.importer.setMenu(menu)
         self.reload = button("刷新", self.load)
         layout.addLayout(row(label("累计用量", "title"), None, self.reload, self.importer))
@@ -176,6 +179,32 @@ class HistoryPanel(Window):
         layout.addWidget(self.status)
         self.day_button.hide()
         self.render_report(Report())
+
+    def adopt_device(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择本机旧采集目录中的 device-id.txt", "", "设备标识 (device-id.txt)"
+        )
+        if path:
+            archive = self.archive
+            self.ctx.jobs.start(
+                self,
+                "device",
+                lambda t: archive.adopt_device(path),
+                lambda _: self.notify("已沿用原设备标识。可以导入同一台电脑的用量了。"),
+                self.notify,
+            )
+
+    def export_local(self):
+        path, _ = QFileDialog.getSaveFileName(self, "导出本机快照", "windows-usage.json", "统计快照 (*.json)")
+        if path:
+            archive = self.archive
+            self.ctx.jobs.start(
+                self,
+                "export",
+                lambda t: archive.export_local(path),
+                lambda _: self.notify("已导出本机统计，可在另一台设备导入。"),
+                self.notify,
+            )
 
     def choose_file(self, csv):
         path, _ = QFileDialog.getOpenFileName(

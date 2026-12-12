@@ -102,6 +102,32 @@ def key_field():
     return edit
 
 
+class ShortcutEditor(QKeySequenceEdit):
+    """Relinquish TTS's own registrations while a user records a replacement."""
+
+    def __init__(self, ctx, initial):
+        super().__init__(QKeySequence.fromString(initial))
+        self.ctx = ctx
+        self.suspended = False
+        self.setMaximumSequenceLength(1)
+        self.setClearButtonEnabled(True)
+        edit = self.findChild(QLineEdit)
+        if edit:
+            edit.setPlaceholderText("按下组合键")
+
+    def focusInEvent(self, event):
+        self.suspended = bool(self.ctx.keys.registered)
+        if self.suspended:
+            self.ctx.keys.clear()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if self.suspended and not self.ctx.quitting:
+            self.ctx.key_status(self.ctx.keys.bind(self.ctx.settings["keys"]))
+        self.suspended = False
+
+
 class SettingsPanel(Window):
     def __init__(self, ctx):
         super().__init__(ctx, "设置", 866, 680)
@@ -423,9 +449,7 @@ class SettingsPanel(Window):
         grid.setColumnStretch(1, 1)
         area.addLayout(grid)
         for i, (key, (title, _)) in enumerate(ACTIONS.items()):
-            edit = QKeySequenceEdit(QKeySequence.fromString(self.s["keys"][key]))
-            edit.setMaximumSequenceLength(1)
-            edit.setClearButtonEnabled(True)
+            edit = ShortcutEditor(self.ctx, self.s["keys"][key])
             edit.setAccessibleName(title)
             self.key_edits[key] = edit
             grid.addWidget(label(title), i, 0)

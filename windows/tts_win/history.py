@@ -11,6 +11,7 @@ import uuid
 
 from usage_history import (
     MAX_SNAPSHOT_BYTES,
+    atomic_json,
     cursor_csv,
     export_cc,
     save_snapshot,
@@ -105,6 +106,45 @@ class Archive:
         else:
             data = read_snapshot(path)
         return self.store(data)
+
+    def adopt_device(self, legacy):
+        """Reuse a previous standalone collector's identity without modifying its files."""
+        legacy = Path(legacy)
+        with exclusive(self.folder / "local.lock"):
+            try:
+                if legacy.stat().st_size > 128:
+                    raise ValueError
+                device = str(uuid.UUID(legacy.read_text(encoding="utf-8-sig").strip()))
+            except (ValueError, OSError):
+                raise UserError("未读到有效的设备 ID。请选择原采集目录中的 device-id.txt。") from None
+            identity = self.folder / "device-id.txt"
+            if identity.exists():
+                previous = str(uuid.UUID(identity.read_text(encoding="ascii").strip()))
+                old = self.folder / (digest("cc-switch:" + previous) + ".json")
+                if previous != device and old.exists():
+                    raise UserError("本机已使用其他设备 ID 保存数据。为防止重复统计，未更改来源。")
+            atomic_bytes(identity, device.encode("ascii"))
+
+    def export_local(self, destination):
+        with exclusive(self.folder / "local.lock"):
+            identity = self.folder / "device-id.txt"
+            if not identity.is_file():
+                raise UserError("请先导入本机 CC Switch 数据。")
+            key = "cc-switch:" + str(uuid.UUID(identity.read_text(encoding="ascii").strip()))
+            file = self.folder / (digest(key) + ".json")
+            if not file.is_file():
+                raise UserError("尚未导入本机 CC Switch 统计。")
+            data = read_snapshot(file)
+            if data["sourceID"] != key or data["scope"] != "device":
+                raise UserError("快照与本机设备标识不一致，已停止导出。")
+            target = Path(destination)
+            if target.resolve().is_relative_to(self.folder.resolve()):
+                raise UserError("请选择统计目录以外的导出位置。")
+            if target.exists():
+                existing = read_snapshot(target)
+                if existing["sourceID"] != key or snapshot_time(existing) > snapshot_time(data):
+                    raise UserError("目标已有其他来源或更新的统计，请另选文件名。")
+            atomic_json(target, data, byte_limit=MAX_SNAPSHOT_BYTES)
 
     def local(self, due=False, db=None):
         with exclusive(self.folder / "local.lock"):
