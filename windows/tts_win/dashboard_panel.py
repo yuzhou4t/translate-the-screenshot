@@ -81,7 +81,10 @@ class Dashboard(Window):
                 *([button("全部刷新", quota.refresh_all)] if settings["monitors"] else []),
             )
         )
-        if not settings["monitors"]:
+        if settings["monitors"]:
+            normal, attention, missing = quota.summary()
+            area.addWidget(label(f"正常 {normal}     需关注 {attention}     暂无数据 {missing}", "muted"))
+        else:
             empty = QWidget()
             empty.setObjectName("card")
             text = column(empty, 14, 6)

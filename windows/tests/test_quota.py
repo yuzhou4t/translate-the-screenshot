@@ -150,6 +150,50 @@ class QuotaTests(unittest.TestCase):
             self.assertNotIn("codex", store.pending)
             app.processEvents()
 
+    def test_snapshot_last_success_and_stale_refresh(self):
+        import datetime as dt
+
+        with tempfile.TemporaryDirectory() as d:
+            app = QApplication.instance() or QApplication([])
+            folder = Path(d)
+            ctx = SimpleNamespace(
+                jobs=Jobs(size=2), settings=Settings(folder), vault=Vault(folder, MemoryCrypto)
+            )
+            ctx.settings.update(monitors=["cursor"])
+            store = QuotaStore(ctx)
+            with patch("tts_win.quota.fetch", return_value=[Metric("Cursor 模型", "10% 剩余", 10)]):
+                store.refresh("cursor")
+                wait_for(lambda: "cursor" in store.results)
+            when, values = store.results["cursor"]
+            resumed = QuotaStore(ctx)
+            self.assertEqual(resumed.results["cursor"][1], values)
+            self.assertEqual(resumed.summary(), (0, 1, 0))
+            with patch.object(resumed, "refresh") as refresh:
+                resumed.refresh_stale(when + dt.timedelta(seconds=50))
+                refresh.assert_not_called()
+                resumed.refresh_stale(when + dt.timedelta(seconds=65))
+                refresh.assert_called_once_with("cursor")
+            resumed.invalidate("cursor")
+            self.assertFalse(QuotaStore(ctx).results)
+            ctx.jobs.shutdown()
+            app.processEvents()
+
+    def test_no_sensitive_or_raw_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = QApplication.instance() or QApplication([])
+            folder = Path(d)
+            ctx = SimpleNamespace(
+                jobs=Jobs(size=2), settings=Settings(folder), vault=Vault(folder, MemoryCrypto)
+            )
+            ctx.settings.update(monitors=["codex"])
+            store = QuotaStore(ctx)
+            with patch("tts_win.quota.fetch", return_value=[Metric("private@example.com", "10% 剩余", 10)]):
+                store.refresh("codex")
+                wait_for(lambda: "codex" in store.results)
+            self.assertFalse(QuotaStore(ctx).results)
+            ctx.jobs.shutdown()
+            app.processEvents()
+
     def test_deepseek_separate_monitoring_key(self):
         with tempfile.TemporaryDirectory() as d:
             vault = Vault(Path(d), MemoryCrypto)

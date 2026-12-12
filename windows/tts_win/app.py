@@ -170,6 +170,7 @@ class Context(QObject):
 
     def dashboard(self):
         self.remember_foreground()
+        self.quota.refresh_stale()
         w = self.window("dashboard", lambda: Dashboard(self))
         w.rebuild()
         w.show_at()

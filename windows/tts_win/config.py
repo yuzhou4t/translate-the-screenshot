@@ -200,7 +200,7 @@ def defaults():
         "order": list(QUOTAS),
         "quick": list(ACTIONS),
         "quickOrder": list(ACTIONS),
-        "refresh": 10,
+        "refresh": 5,
         "minimaxRegion": "cn",
         "reuseDeepSeek": False,
         "theme": "system",

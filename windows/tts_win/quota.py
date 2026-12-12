@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import cli, network
 from .config import QUOTAS, UserError, ROOT
+from .quota_cache import Snapshots
 
 
 def number(value):
@@ -300,7 +301,9 @@ class QuotaStore(QObject):
     def __init__(self, context):
         super().__init__()
         self.ctx = context
-        self.results = {}
+        self.snapshot = Snapshots(context)
+        self.results = self.snapshot.load(context.settings["monitors"], Metric)
+        self.attempted = {}
         self.errors = {}
         self.pending = set()
         self.timer = QTimer(self)
@@ -308,7 +311,10 @@ class QuotaStore(QObject):
         self.switching = False
 
     def configure(self):
-        self.timer.start(max(2, min(1440, self.ctx.settings["refresh"])) * 60_000)
+        if self.ctx.settings["monitors"]:
+            self.timer.start(max(2, min(1440, self.ctx.settings["refresh"])) * 60_000)
+        else:
+            self.timer.stop()
         for name in QUOTAS:
             if name not in self.ctx.settings["monitors"]:
                 self.invalidate(name)
@@ -316,9 +322,33 @@ class QuotaStore(QObject):
     def invalidate(self, name):
         self.ctx.jobs.cancel(self, name)
         self.pending.discard(name)
+        self.snapshot.remove(name)
+        self.attempted.pop(name, None)
         self.results.pop(name, None)
         self.errors.pop(name, None)
         self.changed.emit(name)
+
+    def refresh_stale(self, now=None):
+        now = now or dt.datetime.now()
+        for name in self.ctx.settings["monitors"]:
+            last = self.attempted.get(name) or self.results.get(name, (None,))[0]
+            if name not in self.pending and (not last or not 0 <= (now - last).total_seconds() <= 60):
+                self.refresh(name)
+
+    def summary(self):
+        normal = attention = missing = 0
+        for name in self.ctx.settings["monitors"]:
+            if name not in self.results:
+                missing += 1
+            elif name in self.errors or any(
+                (m.percent is not None and m.percent <= 20 and m.name != "按量付费上限剩余")
+                or (m.name == "余额" and m.text.split()[0] == "0.00")
+                for m in self.results[name][1]
+            ):
+                attention += 1
+            else:
+                normal += 1
+        return normal, attention, missing
 
     def refresh_all(self):
         for name in self.ctx.settings["monitors"]:
@@ -330,12 +360,15 @@ class QuotaStore(QObject):
             return
         if interactive:
             self.invalidate(name)
+        self.attempted[name] = dt.datetime.now()
         self.pending.add(name)
         self.changed.emit(name)
 
         def success(metrics):
             self.pending.discard(name)
             self.results[name] = dt.datetime.now(), metrics
+            if name in self.ctx.settings["monitors"]:
+                self.snapshot.save(name, *self.results[name])
             self.errors.pop(name, None)
             self.changed.emit(name)
 
