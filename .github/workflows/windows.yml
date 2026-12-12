@@ -47,6 +47,14 @@ jobs:
           curl.exe --retry 2 -fsSL --max-time 120 https://argos-net.com/v1/translate-en_zh-1_9.argosmodel -o build/en_zh-1_9.argosmodel
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-FileHash build/en_zh-1_9.argosmodel).Hash -ne '433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab') { throw 'Model SHA-256 mismatch' }
+      - name: Exercise all four language packs for release reviews
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        run: |
+          foreach ($pair in 'zh_en-1_9','ja_en-1_1','ko_en-1_1') {
+            curl.exe --retry 2 -fsSL --max-time 180 "https://argos-net.com/v1/translate-$pair.argosmodel" -o "build/$pair.argosmodel"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          "TTS_REQUIRE_FULL_PACKS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Test Windows client
         env:
           TTS_TEST_PACKS: build
@@ -57,6 +65,9 @@ jobs:
         run: python windows/verify_package.py
       - name: Verify the clone launcher and reject a corrupt download
         run: python windows/verify_bootstrap.py
+      - name: Test the published download from a clean clone
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'yuzhou4t/translate-the-screenshot'
+        run: python windows/verify_bootstrap.py --published
       - name: Save isolated GUI previews
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

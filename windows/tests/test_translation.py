@@ -221,6 +221,8 @@ class Providers(TestCase):
     def test_installed_real_language_packs(self):
         for pair, (_, version, _, _) in offline.PACKS.items():
             archive = Path(os.environ["TTS_TEST_PACKS"]) / f"{pair}-{version}.argosmodel"
+            if os.getenv("TTS_REQUIRE_FULL_PACKS") == "1":
+                self.assertTrue(archive.is_file(), f"Missing language pack fixture: {archive.name}")
             if archive.is_file():
                 offline.install(self.folder / "Models", pair, archive)
         for src, dst, text in (
@@ -229,7 +231,10 @@ class Providers(TestCase):
             ("ja", "zh-CN", "今日はいい天気です。"),
             ("ko", "zh-CN", "안녕하세요."),
         ):
-            if all(offline.installed(self.folder / "Models", p) for p in offline.route(src, dst)):
+            ready = all(offline.installed(self.folder / "Models", p) for p in offline.route(src, dst))
+            if os.getenv("TTS_REQUIRE_FULL_PACKS") == "1":
+                self.assertTrue(ready, f"Offline language route not installed: {src} to {dst}")
+            if ready:
                 answer = self.run_text(text, src, dst, local_only=True).text
                 self.assertNotEqual(text, answer)
                 self.assertNotIn("▁", answer)
