@@ -713,7 +713,7 @@ struct SettingsView: View {
                 )
                 SettingsInfoRow(
                     title: "API Key",
-                    message: "API Key、AccessKey Secret 等凭据只保存在 macOS Keychain；旧版 UserDefaults 明文缓存会在首次读取时迁移并删除。",
+                    message: "新密钥保存到 macOS 钥匙串。旧版明文缓存会在授权读取或保存成功后清除。",
                     systemImage: "key"
                 )
 
