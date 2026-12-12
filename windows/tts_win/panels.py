@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QEvent
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -96,7 +96,23 @@ class TextPanel(Window):
         self.direction.currentIndexChanged.connect(self.new_direction)
         self.target.textChanged.connect(self.invalidate)
         self.mode.currentIndexChanged.connect(self.mode_change)
+        self.source.installEventFilter(self)
+        self.output.installEventFilter(self)
         self.source.setFocus()
+
+    def eventFilter(self, watched, event):
+        # Windows text controls can claim Ctrl+Enter before window QShortcuts.
+        # Process the editor event directly and reserve Enter for plain newlines.
+        if event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress):
+            if (
+                event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                and event.modifiers() & ~Qt.KeypadModifier == Qt.ControlModifier
+            ):
+                event.accept()
+                if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+                    self.run()
+                return True
+        return super().eventFilter(watched, event)
 
     def invalidate(self):
         self.ctx.jobs.cancel(self, "text")
