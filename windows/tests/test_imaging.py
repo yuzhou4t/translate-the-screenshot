@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
@@ -14,6 +14,7 @@ from tts_win.capture import Picker
 from tts_win.config import UserError
 from tts_win.imaging import (
     Line,
+    automatic_english,
     Mark,
     annotated,
     image_bytes,
@@ -55,10 +56,28 @@ class ImageTests(unittest.TestCase):
         apply_style("light")
 
     def test_real_rapidocr(self):
-        result = recognize(sample())
+        result = recognize(sample(), "rapid")
         self.assertIn("train", result.clean.casefold())
         self.assertIn("available", result.clean.casefold())
         self.assertTrue(result.lines[0].box.contains(QPoint(120, 51)))
+
+    def test_english_cross_check_preserves_bilingual_text_and_numbers(self):
+        box = QRect(0, 0, 200, 40)
+        for original, alternative, expected in (
+            (
+                "Train tickets are a available now.",
+                "Train tickets are available now.",
+                "Train tickets are available now.",
+            ),
+            ("Check gate 9 today", "Check gate 4 today", "Check gate 9 today"),
+            ("中文与 English text", "English text", "中文与 English text"),
+            ("Check gate 9 today", "gate 9", "Check gate 9 today"),
+        ):
+            with patch("tts_win.imaging.native_lines", return_value=[Line(alternative, box)]):
+                result = automatic_english(None, [Line(original, box)])
+                self.assertEqual(result[0].text, expected)
+        with patch("tts_win.imaging.native_lines", side_effect=UserError("missing pack")):
+            self.assertEqual(automatic_english(None, [Line("not a problem", box)])[0].text, "not a problem")
 
     @unittest.skipUnless(os.name == "nt", "Windows OCR")
     def test_winrt_binding(self):
@@ -71,6 +90,10 @@ class ImageTests(unittest.TestCase):
                     self.skipTest("Windows worker has no English language feature")
                 raise
             self.assertIn("train", result.raw.lower())
+            from tts_win.verify import sample as packaged_sample
+
+            automatic = pool.submit(recognize, packaged_sample()).result()
+            self.assertEqual(automatic.clean, "Train tickets are available now.")
 
     def test_real_image_roundtrip_and_overlay(self):
         source = sample()

@@ -123,6 +123,11 @@ def verify():
             ocr = ctx.ocr_file(picture)
             wait_until(lambda: ocr.raw or (ocr, "ocr") not in ctx.jobs.latest, "OCR timed out")
             check("train" in ocr.raw.lower() and "available" in ocr.raw.lower(), "OCR incorrect")
+            if os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true":
+                check(
+                    ocr.source.toPlainText() == "Train tickets are available now.",
+                    "Unexpected sample OCR: " + ocr.raw,
+                )
             screenshot(ocr, "ocr")
             ocr.close()
             settings = ctx.settings_window()

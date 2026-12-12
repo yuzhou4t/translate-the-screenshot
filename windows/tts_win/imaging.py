@@ -260,6 +260,39 @@ async def _native_ocr(image, language):
         bitmap.close()
 
 
+def native_lines(image, language):
+    from winrt.runtime import init_apartment, uninit_apartment, ApartmentType
+
+    init_apartment(ApartmentType.MULTI_THREADED)
+    try:
+        return asyncio.run(_native_ocr(image, language))
+    finally:
+        uninit_apartment()
+
+
+def automatic_english(image, lines):
+    # The bilingual recognizer sometimes inserts repeated letters in English.
+    # Prefer Windows' English recognizer only when both read comparable Latin
+    # prose. Preserve bilingual text and avoid losing whole lines or identifiers.
+    from difflib import SequenceMatcher
+
+    text = " ".join(line.text for line in lines)
+    if not (8 <= len(text) <= 8000 and text.isascii() and len(re.findall(r"[A-Za-z]+", text)) >= 3):
+        return lines
+    try:
+        alternate = native_lines(image, "en")
+    except (OSError, RuntimeError, ImportError, UserError):
+        return lines
+    candidate = " ".join(line.text for line in alternate)
+    if not candidate or re.findall(r"\d+", text) != re.findall(r"\d+", candidate):
+        return lines
+    if text == candidate or abs(len(alternate) - len(lines)) > max(1, len(lines) // 5):
+        return lines
+    if SequenceMatcher(None, text.lower(), candidate.lower()).ratio() < 0.90:
+        return lines
+    return alternate
+
+
 def recognize(image, language="auto", source="auto"):
     if image.isNull() or min(image.width(), image.height()) < 3:
         raise UserError("选区过小，请重新框选。")
@@ -267,14 +300,10 @@ def recognize(image, language="auto", source="auto"):
         language = source
     if language in ("auto", "rapid"):
         lines = _rapid(image)
+        if language == "auto" and os.name == "nt":
+            lines = automatic_english(image, lines)
     else:
-        from winrt.runtime import init_apartment, uninit_apartment, ApartmentType
-
-        init_apartment(ApartmentType.MULTI_THREADED)
-        try:
-            lines = asyncio.run(_native_ocr(image, language))
-        finally:
-            uninit_apartment()
+        lines = native_lines(image, language)
     if not lines:
         raise UserError("未识别到文字。试试扩大选区或在设置中切换 OCR 语言。")
     return Document(tuple(lines))

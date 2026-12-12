@@ -107,6 +107,7 @@ def apply_style(theme="system"):
         else ("#f1f6fd", "#ffffff", "#152640", "#556a85", "#d3e1f1", "#e3efff", "#1968d5", "#175ab8")
     )
     arrow = Path(__file__).with_name("chevron.svg").as_posix()
+    up = Path(__file__).with_name("chevron-up.svg").as_posix()
     app.setStyle("Fusion")
     app.setStyleSheet(f"""
     QWidget {{ font-size: 14px; color: {text}; }}
@@ -132,6 +133,10 @@ def apply_style(theme="system"):
     QComboBox, QLineEdit, QSpinBox {{ min-height: 21px; }}
     QComboBox::drop-down {{ border: none; width: 24px; }}
     QComboBox::down-arrow {{ image: url("{arrow}"); width: 14px; height: 14px; }}
+    QSpinBox {{ padding-right: 24px; }}
+    QSpinBox::up-button, QSpinBox::down-button {{ width: 20px; border: none; subcontrol-origin: border; }}
+    QSpinBox::up-arrow {{ image: url("{up}"); width: 12px; height: 12px; }}
+    QSpinBox::down-arrow {{ image: url("{arrow}"); width: 12px; height: 12px; }}
     QPushButton#quickAction {{ min-height: 30px; }}
     QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px 0; }}
     QScrollBar::handle:vertical {{ background: {border}; border-radius: 4px; min-height: 28px; }}

@@ -93,7 +93,7 @@ def application(dest):
     for item in [
         HERE / "TTS.py",
         *sorted((HERE / "tts_win").glob("*.py")),
-        HERE / "tts_win/chevron.svg",
+        *sorted((HERE / "tts_win").glob("*.svg")),
         ROOT / "scripts/usage_history.py",
         ROOT / "scripts/antigravity_speed.py",
         ROOT / "App/Resources/AppIconSource.png",
