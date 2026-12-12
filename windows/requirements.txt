@@ -1,4 +1,6 @@
 # 64-bit CPython 3.11, Windows 10 22H2 / 11
+# Windows CTranslate2 4.6 still loads pkg_resources for its native DLLs.
+setuptools==80.9.0 ; sys_platform == "win32"
 PySide6-Essentials==6.9.3
 numpy==2.2.6
 av==16.0.1

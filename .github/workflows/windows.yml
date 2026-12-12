@@ -25,12 +25,47 @@ jobs:
           python-version: '3.11'
           architecture: x64
           cache: pip
-          cache-dependency-path: windows/requirements.txt
-      - name: Install binary dependencies
-        run: "python -m pip install --only-binary=:all: -r windows/requirements.txt"
+          cache-dependency-path: |
+            windows/requirements.txt
+            windows/constraints-win.txt
+      - name: Install binary dependencies into a clean environment
+        run: |
+          python -m venv build/env
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/env/Scripts/python.exe -m pip install --only-binary=:all: --no-compile --report build/pip-report.json -r windows/requirements.txt -c windows/constraints-win.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Resolve-Path 'build/env/Scripts').Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          ./build/env/Scripts/python.exe -m pip check
       - name: Build the isolated WebView2 account connector
         run: ./windows/build_dashboard.ps1
       - name: Test shared importers
         run: python -m unittest discover -s scripts -v
+      - name: Download pinned English to Chinese fixture
+        run: |
+          curl.exe --retry 2 -fsSL --max-time 120 https://argos-net.com/v1/translate-en_zh-1_9.argosmodel -o build/en_zh-1_9.argosmodel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash build/en_zh-1_9.argosmodel).Hash -ne '433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab') { throw 'Model SHA-256 mismatch' }
       - name: Test Windows client
-        run: python -m unittest discover -s windows/tests -v
+        env:
+          TTS_TEST_PACKS: build
+        run: python -X faulthandler -m unittest discover -s windows/tests -v
+      - name: Build portable x64 ZIP
+        run: python windows/package.py
+      - name: Run packaged TTS.exe in a clean profile and Unicode path
+        run: python windows/verify_package.py
+      - name: Save isolated GUI previews
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-preview
+          path: build/windows-preview/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Save verified release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: TTS-Windows-x64
+          path: build/windows-release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

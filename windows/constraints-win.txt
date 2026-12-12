@@ -1,0 +1,19 @@
+# Transitive wheel versions exercised by the Windows x64 build.
+setuptools==80.9.0
+Shapely==2.2.0
+colorama==0.4.6
+coloredlogs==15.0.1
+flatbuffers==26.12.11
+humanfriendly==10.1
+mpmath==1.3.0
+opencv-python==5.1.0.95
+packaging==26.4
+protobuf==7.37.0
+pyclipper==1.4.0
+pyreadline3==3.5.6
+pyyaml==6.0.4
+shiboken6==6.9.3
+six==1.17.0
+sympy==1.14.0
+tqdm==4.70.1
+typing_extensions==4.16.0
