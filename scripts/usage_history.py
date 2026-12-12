@@ -11,7 +11,7 @@ import platform
 import re
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 
 MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
@@ -179,7 +179,9 @@ def export_cc(db_path, sql_path, device_id, label):
 
 def cursor_csv(path, account_id):
     buckets = {}
-    with Path(path).open(encoding='utf-8-sig', newline='') as f:
+    # Windows receives its own WebView2 export in memory. Do not persist raw rows.
+    source = nullcontext(path) if hasattr(path, 'read') else Path(path).open(encoding='utf-8-sig', newline='')
+    with source as f:
         reader = csv.DictReader(f)
         required = {'Date', 'Model', 'Input (w/ Cache Write)', 'Input (w/o Cache Write)',
                     'Cache Read', 'Output Tokens', 'Total Tokens'}

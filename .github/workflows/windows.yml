@@ -1,0 +1,86 @@
+name: TTS Windows
+on:
+  push:
+    branches: [main, codex/windows-port]
+    paths: ['windows/**', 'scripts/**', 'App/Resources/**', '.github/workflows/windows.yml', 'Start-TTS.cmd']
+  pull_request:
+    paths: ['windows/**', 'scripts/**', 'App/Resources/**', '.github/workflows/windows.yml', 'Start-TTS.cmd']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      PYTHONPATH: 'windows;scripts'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            windows/requirements.txt
+            windows/constraints-win.txt
+      - name: Install binary dependencies into a clean environment
+        run: |
+          python -m venv build/env
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/env/Scripts/python.exe -m pip install --only-binary=:all: --no-compile --report build/pip-report.json -r windows/requirements.txt -c windows/constraints-win.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Resolve-Path 'build/env/Scripts').Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          ./build/env/Scripts/python.exe -m pip check
+      - name: Build the isolated WebView2 account connector
+        run: ./windows/build_dashboard.ps1
+      - name: Verify the WebView2 export bridge with synthetic replies
+        run: node --test windows/tests/test_dashboard.cjs
+      - name: Test shared importers
+        run: python -m unittest discover -s scripts -v
+      - name: Download pinned English to Chinese fixture
+        run: |
+          curl.exe --retry 2 -fsSL --max-time 120 https://argos-net.com/v1/translate-en_zh-1_9.argosmodel -o build/en_zh-1_9.argosmodel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash build/en_zh-1_9.argosmodel).Hash -ne '433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab') { throw 'Model SHA-256 mismatch' }
+      - name: Exercise all four language packs for release reviews
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        run: |
+          foreach ($pair in 'zh_en-1_9','ja_en-1_1','ko_en-1_1') {
+            curl.exe --retry 2 -fsSL --max-time 180 "https://argos-net.com/v1/translate-$pair.argosmodel" -o "build/$pair.argosmodel"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          "TTS_REQUIRE_FULL_PACKS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Test Windows client
+        env:
+          TTS_TEST_PACKS: build
+        run: python -X faulthandler -m unittest discover -s windows/tests -v
+      - name: Build portable x64 ZIP
+        run: python windows/package.py
+      - name: Run packaged TTS.exe in a clean profile and Unicode path
+        run: python windows/verify_package.py
+      - name: Verify the clone launcher and reject a corrupt download
+        run: python windows/verify_bootstrap.py
+      - name: Test the published download from a clean clone
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'yuzhou4t/translate-the-screenshot'
+        run: python windows/verify_bootstrap.py --published
+      - name: Save isolated GUI previews
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-preview
+          path: build/windows-preview/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Save verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TTS-Windows-x64
+          path: build/windows-release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -1,14 +1,18 @@
 # TTS
 
-#### 一个轻量、快速、好用的 macOS 截图翻译与 OCR 工具
+#### macOS 与 Windows 截图翻译、OCR 和录屏工具
 
-![platform](https://img.shields.io/badge/platform-macOS-lightgrey)
-![language](https://img.shields.io/badge/language-Swift-orange)
+![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey)
+![language](https://img.shields.io/badge/language-Swift%20%7C%20Python-orange)
 ![status](https://img.shields.io/badge/status-active-brightgreen)
 
-TTS 是一个常驻菜单栏的 macOS 工具，支持原生录屏、截图到剪贴板、划词翻译、输入翻译、截图翻译、截图 OCR、图片 OCR、截图译文覆盖、AI 用量查看和 Codex 账号切换。
+TTS 常驻 macOS 菜单栏或 Windows 系统托盘，支持原生录屏、截图到剪贴板、划词翻译、输入翻译、截图翻译、截图 OCR、图片 OCR、截图译文覆盖、AI 用量查看和 Codex 账号切换。
 
-**[下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.dmg)** · [ZIP 与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2) · [最新稳定版](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest) · [首次安装](docs/INSTALL.md)
+**[下载 Windows x64 便携版 ZIP](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-windows.1/TTS-0.3.0-Windows-x64.zip)** · [Windows 快速上手](docs/WINDOWS.md) · [SHA-256 和版本说明](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-windows.1)
+
+Windows 10 22H2 / 11 x64 请将整个 ZIP 解压，再双击 `TTS.exe`。无需安装 Python。按 `Ctrl+Alt+A` 输入英文，用 `Ctrl+Enter` 翻译。只需本地识别可按 `Ctrl+Alt+O`。克隆 Windows 分支后也可双击根目录的 `Start-TTS.cmd`，首次运行会下载并校验同一预览包。该包未使用 Authenticode 签名。
+
+**[下载 macOS 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.dmg)** · [ZIP 与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2) · [最新稳定版](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest) · [首次安装](docs/INSTALL.md)
 
 适用于 macOS 15 及以上的 Apple 芯片和 Intel Mac，无需编译。当前预览版未经过 Apple 公证。确认来源可信后，首次打开可能需要在“系统设置 → 隐私与安全性”选择“仍要打开”。
 
@@ -27,13 +31,19 @@ TTS 是一个常驻菜单栏的 macOS 工具，支持原生录屏、截图到剪
 - 遇到无法复制的图片、截图、软件界面时，直接截图识别并翻译。
 - 想把图片里的文字翻译后覆盖回原图，获得更直观的阅读体验。
 - 需要在不同翻译服务和 AI 模型之间自由切换。
-- 想要一个轻量、不打扰、贴近 macOS 原生体验的菜单栏工具。
+- 希望从菜单栏或系统托盘直接调用常用工具。
 
 TTS 不是复杂的词典软件，也不是大而全的翻译平台。它更专注于一个核心目标：
 
-> 让 macOS 上的划词、截图、OCR 和 AI 翻译变得更快、更自然、更顺手。
+> 从选中文字或框选屏幕，到复制译文，尽量少打断手头的工作。
 
-## 功能特性
+## Windows 预览版
+
+![Windows 系统托盘面板](docs/images/windows-home.png)
+
+Windows 使用本机 OCR、可下载的离线翻译语言包和 Windows 账号加密。两端共用用量导入与去重逻辑。在线翻译、整图上传、额度监控和 Codex 切换的配置与限制，见 [Windows 说明](docs/WINDOWS.md)。
+
+## macOS 功能与快捷键
 
 ### 多种翻译方式
 
@@ -173,7 +183,7 @@ CC Switch 通过只读数据库导入，兼容近期明细与历史日汇总。C
 - 切换翻译模式后重新翻译
 - 查看上一版和当前版结果
 
-## 安装与运行
+## macOS 安装与运行
 
 ### 直接下载安装
 
@@ -244,7 +254,7 @@ TTS_VERIFY_LAUNCH=1 scripts/package_release.sh
 
 可用 `TTS_VERIFY_LAUNCH=1 scripts/verify_release.sh /path/to/release-assets` 重新检查同一提交生成的整套文件。只对自己信任的构建启用启动自检。签名完整性检查无法代替 Apple 公证。
 
-## 权限说明
+## macOS 权限说明
 
 TTS 需要以下 macOS 权限：
 
@@ -270,6 +280,10 @@ Sources/TTS/Screenshot/   截图、标注、覆盖翻译会话、分批翻译和
 Sources/TTS/ScreenRecording/ 原生录屏、目标选择、状态控制和片段合并
 Sources/TTS/UI/           设置、悬浮窗和 OCR 面板
 Tests/TTSTests/           Swift Package 测试
+windows/TTS.py            Windows 客户端入口
+windows/tts_win/          系统托盘、截图、录屏、OCR、翻译和用量
+windows/native/           Windows 启动器和独立的 WebView2 登录窗口
+windows/tests/            Windows 界面与功能回归测试
 docs/                     产品路线、差异化、变更记录和截图翻译说明
 scripts/                  打包与本地签名脚本
 ```
@@ -278,7 +292,7 @@ scripts/                  打包与本地签名脚本
 
 TTS 目前处于持续开发阶段，核心功能已经可用，包括：
 
-- 菜单栏常驻
+- macOS 菜单栏或 Windows 系统托盘常驻
 - 整屏、窗口和区域原生录屏
 - 截图到剪贴板与基础标注
 - 划词翻译
@@ -295,6 +309,7 @@ TTS 目前处于持续开发阶段，核心功能已经可用，包括：
 
 ## 文档
 
+- [Windows 版下载、配置与验证](docs/WINDOWS.md)
 - [产品路线图](docs/PRODUCT_ROADMAP.md)
 - [差异化说明](docs/DIFFERENTIATION.md)
 - [更新记录](docs/CHANGELOG.md)
