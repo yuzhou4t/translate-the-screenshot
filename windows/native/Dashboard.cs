@@ -13,6 +13,7 @@ sealed class Dashboard : Form {
     readonly Label address = new Label();
     readonly bool interactive;
     readonly bool bot;
+    readonly bool history;
     readonly Timer timeout = new Timer();
     bool requested;
     int result = 1;
@@ -20,12 +21,15 @@ sealed class Dashboard : Form {
     [STAThread]
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "verify") {
+            using (var script = typeof(Dashboard).Assembly.GetManifestResourceStream("TTS.History.js"))
+                if (script == null || script.Length == 0) return 5;
             try {
                 return String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 4 : 0;
             } catch (WebView2RuntimeNotFoundException) { return 4; }
         }
         if (args.Length != 2 || (args[0] != "cursor" && args[0] != "grokBot") ||
-            (args[1] != "connect" && args[1] != "refresh" && args[1] != "disconnect")) return 2;
+            (args[1] != "connect" && args[1] != "refresh" && args[1] != "disconnect" &&
+             !(args[0] == "cursor" && args[1] == "history"))) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using (var form = new Dashboard(args[0], args[1])) {
@@ -37,12 +41,14 @@ sealed class Dashboard : Form {
     static bool Trusted(string url) {
         Uri u;
         return Uri.TryCreate(url, UriKind.Absolute, out u) && u.Scheme == "https" &&
-            u.Host == "cursor.com" && u.IsDefaultPort && u.AbsolutePath.StartsWith("/dashboard", StringComparison.Ordinal);
+            u.Host == "cursor.com" && u.IsDefaultPort &&
+            (u.AbsolutePath == "/dashboard" || u.AbsolutePath.StartsWith("/dashboard/", StringComparison.Ordinal));
     }
 
     Dashboard(string service, string mode) {
         interactive = mode == "connect";
         bot = service == "grokBot";
+        history = mode == "history";
         Text = "TTS · " + (bot ? "Grok Bot" : "Cursor") + " 账号";
         ClientSize = new Size(980, 690);
         StartPosition = FormStartPosition.CenterScreen;
@@ -61,7 +67,7 @@ sealed class Dashboard : Form {
         view.Dock = DockStyle.Fill;
         Controls.Add(view);
         Controls.Add(bar);
-        timeout.Interval = interactive ? 580000 : 30000;
+        timeout.Interval = interactive ? 580000 : history ? 85000 : 30000;
         timeout.Tick += delegate { Close(); };
         Shown += async delegate {
             timeout.Start();
@@ -110,10 +116,11 @@ sealed class Dashboard : Form {
                     if (!requested || !Trusted(e.Source) || !Trusted(core.Source)) return;
                     string payload;
                     try { payload = e.TryGetWebMessageAsString(); } catch { return; }
-                    if (!payload.StartsWith("tts-quota:")) return;
+                    var prefix = history ? "tts-history:" : "tts-quota:";
+                    if (!payload.StartsWith(prefix, StringComparison.Ordinal)) return;
                     requested = false;
-                    payload = payload.Substring("tts-quota:".Length);
-                    if (payload == "" || payload.Length > 256000) {
+                    payload = payload.Substring(prefix.Length);
+                    if (payload == "" || payload.Length > (history ? 32 * 1024 * 1024 + 25 : 256000)) {
                         if (!interactive) { Close(); return; }
                         address.Text = "   未取得个人额度，请检查账号或关闭此窗口。";
                         read.Enabled = true;
@@ -138,7 +145,15 @@ sealed class Dashboard : Form {
         if (requested || !Trusted(view.CoreWebView2.Source)) return;
         requested = true;
         read.Enabled = false;
-        // Only numbers, reset dates and flags leave the current dashboard origin.
+        if (history) {
+            try {
+                using (var stream = typeof(Dashboard).Assembly.GetManifestResourceStream("TTS.History.js"))
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    await view.CoreWebView2.ExecuteScriptAsync(reader.ReadToEnd());
+            } catch { Close(); }
+            return;
+        }
+        // Only numbers, reset dates and flags leave the current dashboard origin in quota mode.
         const string script = @"(async function(bot) {
             if (location.origin !== 'https://cursor.com' || !location.pathname.startsWith('/dashboard')) return;
             const paths = bot ? ['/api/dashboard/get-sand-usage-status'] :

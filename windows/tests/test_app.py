@@ -322,6 +322,24 @@ class FullClient(unittest.TestCase):
             w.save_monitors()
             self.assertFalse(self.ctx.quota.results)
 
+    def test_monthly_sync_is_opt_in_and_sources_fail_independently(self):
+        self.ctx.message = Mock()
+        with (
+            patch("tts_win.app.Archive.local", side_effect=UserError("missing")) as local,
+            patch("tts_win.app.Archive.cursor", return_value=None) as online,
+        ):
+            self.ctx.archive_due()
+            local.assert_not_called()
+            online.assert_not_called()
+            self.ctx.settings.update(monthly=True, monthlyCursor=True)
+            self.ctx.archive_due()
+            wait_for(lambda: not any(k in ("monthly", "monthlyCursor") for _, k in self.ctx.jobs.latest))
+            self.ctx.archive_due()
+            local.assert_called_once()
+            online.assert_called_once()
+            self.assertTrue(online.call_args.kwargs["due"])
+            self.ctx.message.assert_called_once_with("missing")
+
     def test_recording_and_other_desktop_capture_are_mutually_exclusive(self):
         recorder = self.ctx.recorder
         self.ctx.message = Mock()

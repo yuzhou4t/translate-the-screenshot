@@ -16,7 +16,7 @@ from .capture import Capture
 from .config import ACTIONS, ASSETS, Settings, UserError, Vault, data_dir, error_text
 from .dashboard_panel import Dashboard
 from .desktop import Hotkeys, Selection, clipboard_sequence, copy_if_unchanged, foreground
-from .history import Archive
+from .history import Archive, today
 from .history_panel import HistoryPanel
 from .imaging import prune_debug, read_image, recognize
 from .panels import ImagePanel, TextPanel
@@ -100,6 +100,7 @@ class Context(QObject):
         self.record_status = ""
         self.recorder = RecordPanel(self)
         self.previous = None
+        self.archive_attempts = {}
         self.archive_timer = QTimer(self, interval=3600000)
         self.archive_timer.timeout.connect(self.archive_due)
         self.with_tray = tray
@@ -215,14 +216,25 @@ class Context(QObject):
         return w
 
     def archive_due(self):
-        if self.settings["monthly"] and (self, "archive") not in self.jobs.latest:
-            archive = Archive(self.settings.folder)
+        archive = Archive(self.settings.folder)
 
-            def done(result):
-                if result and "history" in self.windows:
-                    self.windows["history"].load()
+        def done(result):
+            if result and "history" in self.windows:
+                self.windows["history"].load()
 
-            self.jobs.start(self, "archive", lambda t: archive.local(due=True), done, self.message)
+        # Independent schedules: a missing CC Switch database must not block Cursor.
+        for option, collect in (
+            ("monthly", lambda t: archive.local(due=True)),
+            ("monthlyCursor", lambda t: archive.cursor(due=True, check=t.check)),
+        ):
+            if not self.settings[option]:
+                self.jobs.cancel(self, option)
+                self.archive_attempts.pop(option, None)
+                continue
+            if self.archive_attempts.get(option) == today() or (self, option) in self.jobs.latest:
+                continue
+            self.archive_attempts[option] = today()
+            self.jobs.start(self, option, collect, done, self.message)
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.settings.folder)))

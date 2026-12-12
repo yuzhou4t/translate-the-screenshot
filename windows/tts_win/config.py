@@ -207,6 +207,7 @@ def defaults():
         "ocr": "auto",
         "debug": False,
         "monthly": False,
+        "monthlyCursor": False,
     }
 
 

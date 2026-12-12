@@ -848,15 +848,24 @@ class SettingsPanel(Window):
             )
         )
         area.addLayout(row(button("打开本地数据目录", self.ctx.open_folder, "link"), None))
-        sub = card(page, "CC Switch 定期归档")
-        self.monthly = QCheckBox("TTS 运行时每月 15 日自动更新本机用量，错过后补跑")
+        sub = card(page, "每月 15 日自动归档")
+        self.monthly = QCheckBox("导入本机 CC Switch 用量")
         self.monthly.setChecked(self.s["monthly"])
         sub.addWidget(self.monthly)
-        sub.addWidget(label("默认关闭。只读本机 CC Switch 数据库，不上传或安装系统任务。", "muted", True))
+        self.monthly_cursor = QCheckBox("通过已连接的 Cursor 网页账号同步 Cursor 和 Grok Bot 用量")
+        self.monthly_cursor.setChecked(self.s["monthlyCursor"])
+        sub.addWidget(self.monthly_cursor)
+        sub.addWidget(
+            label(
+                "均默认关闭。在 TTS 运行时检查补跑。网页同步请求官方 CSV，只保存汇总与账号标识的哈希值。",
+                "muted",
+                True,
+            )
+        )
 
         def archive():
             with self.operation():
-                self.save(monthly=self.monthly.isChecked())
+                self.save(monthly=self.monthly.isChecked(), monthlyCursor=self.monthly_cursor.isChecked())
                 self.ctx.archive_due()
 
         sub.addLayout(row(None, button("保存归档设置", archive)))

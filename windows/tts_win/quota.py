@@ -222,16 +222,23 @@ def parsed(name, data):
     raise UserError("服务未返回可用的个人额度。上次成功结果已保留。")
 
 
-def dashboard(name, interactive, disconnect=False):
+def dashboard(name, interactive, disconnect=False, *, history=False):
     helper = ROOT / "runtime" / "dashboard" / "TTS-Dashboard.exe"
     if not helper.is_file():
         helper = ROOT / "build" / "dashboard" / "TTS-Dashboard.exe"
     if not helper.is_file():
         raise UserError("需安装 Windows 发布包中的账号连接组件，或先运行 build_dashboard.ps1。")
-    command = [str(helper), name, "disconnect" if disconnect else "connect" if interactive else "refresh"]
+    mode = "history" if history else "disconnect" if disconnect else "connect" if interactive else "refresh"
     reply = subprocess.run(
-        command, capture_output=True, timeout=600 if interactive else 35, creationflags=cli.HIDDEN
+        [str(helper), name, mode],
+        capture_output=True,
+        timeout=600 if interactive else 90 if history else 35,
+        creationflags=cli.HIDDEN,
     )
+    if history:
+        if reply.returncode or not reply.stdout or len(reply.stdout) > 32 * 1024**2 + 25:
+            raise UserError("无法获取 Cursor 历史。请先连接 Cursor 网页账号，或导入手动导出的官方 CSV。")
+        return reply.stdout
     if reply.returncode or len(reply.stdout) > 512_000:
         raise UserError("请点击“连接账号”登录并检查用量页。若已登录，当前账号可能未开放此额度。")
     if disconnect:

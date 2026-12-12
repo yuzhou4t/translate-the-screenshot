@@ -1,4 +1,5 @@
 import datetime as dt
+import hashlib
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -98,6 +99,40 @@ class HistoryTests(unittest.TestCase):
         with patch("tts_win.history.read_snapshot", wraps=read_snapshot) as read:
             self.archive.load()
             read.assert_called_once()
+
+    def test_dashboard_import_and_csv_share_one_identity_and_skip_completed_cycle(self):
+        account = "Tester@Example.invalid"
+        account_id = hashlib.sha256(account.lower().encode()).hexdigest()[:24]
+        csv = (
+            "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n"
+            "2026-05-01T16:00:00Z,grok-bot-test,13,12,7,5,25,Included\n"
+            "2026-05-03T11:00:00Z,example,15,14,7,5,27,Free\n"
+        )
+        file = self.folder / "official.csv"
+        file.write_text(csv, encoding="utf-8-sig")
+        self.archive.import_file(file, account)
+        reply = (account_id + "\n").encode() + file.read_bytes()
+        with patch("tts_win.quota.dashboard", return_value=reply) as dashboard:
+            result = self.archive.cursor()
+            self.assertIsNone(self.archive.cursor(due=True))
+            dashboard.assert_called_once_with("cursor", False, history=True)
+        self.assertEqual(result["sourceID"], "cursor-account:" + account_id)
+        sources, _ = self.archive.load()
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sum(r["requests"] for r in sources[0]["records"]), 2)
+        self.assertEqual({r["tool"] for r in sources[0]["records"]}, {"cursor", "grokBot"})
+        for p in self.archive.folder.iterdir():
+            self.assertNotIn(account.lower().encode(), p.read_bytes().lower())
+            self.assertNotIn(b"Date,Model", p.read_bytes())
+
+    def test_dashboard_unverified_or_broken_data_never_replaces_statistics(self):
+        self.archive.store(fixture())
+        saved = self.archive.load()[0]
+        for data in (b"bad-id\nexample", b"1" * 24 + b"\ninvalid", b"", b"a" * 24 + b"\n\xff"):
+            with patch("tts_win.quota.dashboard", return_value=data), self.assertRaises(UserError):
+                self.archive.cursor()
+        self.assertEqual(saved, self.archive.load()[0])
+        self.assertFalse((self.archive.folder / "cursor-success.state").exists())
 
     def test_parallel_import_rejected_without_overwrite(self):
         with exclusive(self.archive.folder / "writer.lock"):

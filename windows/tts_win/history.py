@@ -4,6 +4,8 @@ import datetime as dt
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import hashlib
+import io
+import re
 import json
 from pathlib import Path
 import threading
@@ -106,6 +108,34 @@ class Archive:
         else:
             data = read_snapshot(path)
         return self.store(data)
+
+    def cursor(self, due=False, check=lambda: None):
+        """Use only the separate, user-connected dashboard. Never keep a raw export."""
+        from .quota import dashboard
+
+        with exclusive(self.folder / "cursor.lock"):
+            state = self.folder / "cursor-success.state"
+            if due and not is_due(state):
+                return None
+            check()
+            payload = dashboard("cursor", False, history=True)
+            check()
+            try:
+                key, _, data = payload.partition(b"\n")
+                if not re.fullmatch(b"[0-9a-f]{24}", key) or not data or len(data) > 32 * 1024**2:
+                    raise ValueError
+                with io.StringIO(data.decode("utf-8-sig"), newline="") as stream:
+                    item = cursor_csv(stream, key.decode("ascii"))
+                # The dashboard already computed the shared, normalized account hash.
+                item["sourceID"] = "cursor-account:" + key.decode("ascii")
+                if not item["records"]:
+                    raise ValueError
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise UserError("账号或 CSV 格式发生变化，已保留上次统计。可改用手动导入。") from None
+            check()
+            value = self.store(item)
+            atomic_json(state, {"capturedAt": value["capturedAt"]})
+            return value
 
     def adopt_device(self, legacy):
         """Reuse a previous standalone collector's identity without modifying its files."""

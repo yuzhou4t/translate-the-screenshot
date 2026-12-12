@@ -103,7 +103,7 @@ def application(dest):
     ]:
         copy(item, dest / item.relative_to(ROOT))
     # Include the source for the native launcher and account connector as well.
-    for item in ("Launcher.cs", "Dashboard.cs"):
+    for item in ("Launcher.cs", "Dashboard.cs", "History.js"):
         copy(HERE / "native" / item, dest / "windows/native" / item)
     (dest / "README-Windows.txt").write_text(
         (HERE / "README-Windows.txt").read_text(encoding="utf8"), encoding="utf-8-sig"

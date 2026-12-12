@@ -122,6 +122,7 @@ class HistoryPanel(Window):
         menu = QMenu(self)
         menu.addAction("本机 CC Switch", lambda: self.load(self.archive.local))
         menu.addAction("Mac / Windows 统计文件…", lambda: self.choose_file(False))
+        menu.addAction("同步已连接的 Cursor / Grok Bot 用量", lambda: self.load(self.archive.cursor))
         menu.addAction("Cursor / Grok Bot CSV…", lambda: self.choose_file(True))
         menu.addSeparator()
         menu.addAction("沿用旧版 Windows 设备 ID…", self.adopt_device)
