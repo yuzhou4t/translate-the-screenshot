@@ -320,9 +320,14 @@ class Context(QObject):
             self.remember_foreground()
             QTimer.singleShot(140, self.select)
             return
+        if self.recorder.blocks_capture():
+            self.message("请先结束录屏或取消录屏选区，再进行截图。")
+            return
         sequence = clipboard_sequence()
 
         def pick():
+            if self.quitting or self.recorder.blocks_capture():
+                return
             try:
                 self.capture.start(
                     name, lambda image, screen, box: self.received(name, image, sequence), lambda: None

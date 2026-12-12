@@ -23,6 +23,7 @@ class RecordPanel(QWidget):
         self.on_exit = None
         self.result = None
         self.phase = "idle"
+        self.choosing_region = False
         self.setWindowTitle("TTS · 录屏")
         self.setWindowIcon(ctx.icon)
         self.setProperty("windowSurface", True)
@@ -59,7 +60,17 @@ class RecordPanel(QWidget):
         self.watch.timeout.connect(self.elapsed)
         shortcut(self, "Esc", self.close)
 
+    def blocks_capture(self):
+        return (
+            self.choosing_region
+            or self.busy()
+            or self.phase == "countdown"
+            or (self.phase == "idle" and self.isVisible())
+        )
+
     def display(self):
+        if self.choosing_region:
+            return
         if self.phase == "idle":
             self.setup()
         self.showNormal()
@@ -112,6 +123,7 @@ class RecordPanel(QWidget):
         self.options = Options(self.system.isChecked(), self.mic.isChecked(), self.cursor.isChecked())
         target = self.select.currentData()
         if target is None:
+            self.choosing_region = True
             self.hide()
 
             def choose_rect(image, screen, box):
@@ -121,6 +133,9 @@ class RecordPanel(QWidget):
                     self.failed(str(exc))
 
             def launch_picker():
+                self.choosing_region = False
+                if self.ctx.quitting:
+                    return
                 try:
                     self.ctx.capture.start("record", choose_rect, self.display)
                 except UserError as exc:

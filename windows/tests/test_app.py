@@ -322,6 +322,32 @@ class FullClient(unittest.TestCase):
             w.save_monitors()
             self.assertFalse(self.ctx.quota.results)
 
+    def test_recording_and_other_desktop_capture_are_mutually_exclusive(self):
+        recorder = self.ctx.recorder
+        self.ctx.message = Mock()
+        self.ctx.capture.start = Mock()
+        with patch("tts_win.app.QTimer.singleShot", side_effect=lambda delay, run: run()):
+            for phase in ("countdown", "active", "paused", "saving"):
+                recorder.phase = phase
+                self.ctx.action("capture")
+                self.ctx.action("ocr")
+            self.ctx.capture.start.assert_not_called()
+            self.assertIn("录屏", self.ctx.message.call_args.args[0])
+            recorder.phase = "idle"
+            self.ctx.action("capture")
+            self.ctx.capture.start.assert_called_once()
+
+    def test_delayed_capture_cannot_overlap_a_recording_target(self):
+        self.ctx.capture.start = Mock()
+        self.ctx.message = Mock()
+        with patch("tts_win.app.QTimer.singleShot") as later:
+            self.ctx.action("capture")
+            pick = later.call_args.args[1]
+            self.ctx.action("record")
+            pick()
+            self.ctx.capture.start.assert_not_called()
+            self.ctx.recorder.close()
+
     def test_new_copy_during_silent_ocr_wins(self):
         with patch("tts_win.app.copy_if_unchanged", return_value=False) as guard:
             self.ctx.received("silent", sample(), 34)
