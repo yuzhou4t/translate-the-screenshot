@@ -117,7 +117,6 @@ def apply_style(theme="system"):
     QPushButton#danger {{ color: #e04c50; }}
     QPushButton:disabled, QComboBox:disabled, QLineEdit:disabled {{ color: {muted}; background: {bg}; }}
     QComboBox, QLineEdit, QSpinBox {{ min-height: 21px; }}
-    QComboBox::drop-down {{ border: 0; width: 19px; }}
     QPlainTextEdit, QTextEdit {{ padding: 11px; font-size: 16px; }}
     QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus, QPushButton:focus {{ border: 1px solid #5097ee; }}
     QScrollArea, QScrollArea > QWidget > QWidget {{ border: 0; background: transparent; }}
