@@ -138,11 +138,12 @@ struct HistoryReport: Sendable {
         for snapshot in snapshots where filter.source == nil || filter.source == snapshot.sourceID {
             for (index, record) in snapshot.records.enumerated() {
                 if index.isMultiple(of: 1024) { try Task.checkCancellation() }
-                if let start, record.day < start || record.day > calendar.today { continue }
+                guard record.day <= calendar.today else { continue }
+                if let start, record.day < start { continue }
                 options[record.tool, default: 0] += record.totalTokens
                 if let tool = filter.tool, tool != record.tool { continue }
                 report.summary.add(record)
-                if record.day >= calendar.firstDay && record.day <= calendar.today {
+                if record.day >= calendar.firstDay {
                     report.daily[record.day, default: Day()].summary.add(record)
                     toolsByDay[record.day, default: [:]][record.tool, default: 0] += record.totalTokens
                 }

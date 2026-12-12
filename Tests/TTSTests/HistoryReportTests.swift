@@ -32,6 +32,9 @@ struct HistoryReportTests {
         second.sourceID = "cc-switch:second"
         second.label = "Windows"
         let future = example(1, now: now.addingTimeInterval(86400))
+        let all = try HistoryReport.build([first, future], filter: HistoryFilter(), calendar: calendar)
+        #expect(all.summary.requests == 42 * 24 * 3)
+        #expect(all.daily.count == 42)
         var filter = HistoryFilter(period: .month)
         let report = try HistoryReport.build([first, second, future], filter: filter, calendar: calendar)
         #expect(report.summary.requests == 2 * 24 * 3)
@@ -75,6 +78,43 @@ struct HistoryReportTests {
         }
     }
 
+    @Test @MainActor func inactiveGridTracksHoverAndClicksWithoutSelectingDrags() throws {
+        _ = NSApplication.shared
+        let layout = HistoryGridLayout(width: 980)
+        let frame = NSRect(x: 0, y: 0, width: layout.width, height: layout.height)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = HistoryGridPointer.TrackingView(frame: frame)
+        window.contentView = view
+        let days = HistoryCalendar().days
+        var hover: Int?
+        var taps: [Int] = []
+        view.hover = { point in hover = point.flatMap { layout.cell(at: $0, days: days) } }
+        view.select = { if let cell = layout.cell(at: $0, days: days) { taps.append(cell) } }
+        func event(_ kind: NSEvent.EventType, cell: Int) throws -> NSEvent {
+            let rect = layout.rect(cell)
+            let point = view.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+            return try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
+        }
+        #expect(view.acceptsFirstMouse(for: nil))
+        #expect(view.trackingAreas.count == 1)
+        view.mouseMoved(with: try event(.mouseMoved, cell: 14))
+        #expect(hover == 14)
+        view.mouseDown(with: try event(.leftMouseDown, cell: 14))
+        view.mouseUp(with: try event(.leftMouseUp, cell: 14))
+        #expect(taps == [14])
+        view.mouseDown(with: try event(.leftMouseDown, cell: 15))
+        view.mouseDragged(with: try event(.leftMouseDragged, cell: 21))
+        #expect(hover == 21)
+        view.mouseUp(with: try event(.leftMouseUp, cell: 15))
+        #expect(taps == [14])
+        view.mouseExited(with: try event(.mouseMoved, cell: 14))
+        #expect(hover == nil)
+    }
+
     @Test func independentReaderSeesNewerDataAndNeverOverwritesCorruptFile() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -96,6 +136,37 @@ struct HistoryReportTests {
         await #expect(throws: (any Error).self) { try await writer.save(new) }
         #expect(try Data(contentsOf: file) == damaged)
         #expect(try await reader.load().warnings.count == 1)
+    }
+
+    @Test func incrementalReloadTracksChangedAndRemovedWinnersAcrossSources() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = AIUsageHistoryArchive(directory: dir)
+        let earlier = example(1, now: Date.now.addingTimeInterval(-3600))
+        let latest = example(2)
+        var second = example(3)
+        second.sourceID = "cc-switch:another"
+        let oldFile = dir.appendingPathComponent("a.json")
+        let newFile = dir.appendingPathComponent("b.json")
+        let otherFile = dir.appendingPathComponent("c.json")
+        for (url, snapshot) in [(oldFile, earlier), (newFile, latest), (otherFile, second)] {
+            try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        }
+        let first = try await archive.load()
+        #expect(first.snapshots.count == 2)
+        #expect(first.snapshots.first { $0.sourceID == latest.sourceID }?.records.count == 48)
+        try FileManager.default.removeItem(at: newFile)
+        let fallback = try await archive.load()
+        #expect(fallback.snapshots.first { $0.sourceID == latest.sourceID }?.records.count == 24)
+        #expect(fallback.snapshots.first { $0.sourceID == second.sourceID }?.records.count == 72)
+        second.label = "新的名称"
+        try JSONEncoder().encode(second).write(to: otherFile, options: .atomic)
+        #expect(try await archive.load().snapshots.contains { $0.label == second.label })
+        try Data("{}".utf8).write(to: otherFile, options: .atomic)
+        let changed = try await archive.load()
+        #expect(changed.warnings.count == 1)
+        #expect(changed.snapshots.map(\.sourceID) == [earlier.sourceID])
     }
 
     @Test @MainActor func rapidSelectionChangesPublishOnlyTheNewestReport() async throws {

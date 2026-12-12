@@ -23,6 +23,8 @@ actor AIUsageHistoryArchive {
     private let fileManager = FileManager.default
     private var lastListing: [URL: Stamp]?
     private var contents = Contents()
+    // Share the current winners' copy-on-write arrays. Never retain superseded duplicates.
+    private var currentFiles: [URL: AIUsageHistorySnapshot] = [:]
     private var readableSources: [String: String] = [:]
 
     init(directory: URL) {
@@ -69,27 +71,33 @@ actor AIUsageHistoryArchive {
             }
         }
         if urls.count > 32 { result.warnings.append("统计文件超过 32 个，仅显示按文件名排序的前 32 个。") }
-        var newest: [String: (AIUsageHistorySnapshot, Date)] = [:]
+        var newest: [String: (snapshot: AIUsageHistorySnapshot, date: Date, file: URL)] = [:]
         var sources: [String: String] = [:]
         for url in urls.prefix(32) {
             try Task.checkCancellation()
             do {
-                let snapshot = try AIUsageHistorySnapshot.decode(read(url))
+                let snapshot: AIUsageHistorySnapshot
+                if !force, let stamp = listing[url], stamp == lastListing?[url], let cached = currentFiles[url] {
+                    snapshot = cached
+                } else {
+                    snapshot = try AIUsageHistorySnapshot.decode(read(url))
+                }
                 guard let stamp = historyDate(snapshot.capturedAt) else { continue }
                 sources[url.lastPathComponent] = snapshot.sourceID
-                if let old = newest[snapshot.sourceID], old.1 >= stamp { continue }
-                newest[snapshot.sourceID] = (snapshot, stamp)
+                if let old = newest[snapshot.sourceID], old.date >= stamp { continue }
+                newest[snapshot.sourceID] = (snapshot, stamp, url)
             } catch {
                 result.warnings.append("有统计文件无法读取，其他来源仍可查看。")
             }
         }
-        result.snapshots = newest.values.map(\.0).sorted {
+        result.snapshots = newest.values.map(\.snapshot).sorted {
             $0.label == $1.label ? $0.sourceID < $1.sourceID : $0.label < $1.label
         }
-        result.updated = newest.values.map(\.1).max()
+        result.updated = newest.values.map(\.date).max()
         result.warnings += result.snapshots.compactMap(\.timingWarning)
         result.warnings = Set(result.warnings).sorted()
         contents = result
+        currentFiles = Dictionary(uniqueKeysWithValues: newest.values.map { ($0.file, $0.snapshot) })
         readableSources = sources
         lastListing = listing
         return result
@@ -129,7 +137,8 @@ actor AIUsageHistoryArchive {
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= AIUsageHistorySnapshot.maxBytes else { throw HistoryError.message("合并后的统计文件超过 32 MB。") }
         try data.write(to: destination, options: .atomic)
-        return try load(force: true)
+        // Atomic replacement changes the file identity. Other devices' files still match.
+        return try load()
     }
 
     private func acquireLock() throws -> Int32 {

@@ -19,6 +19,8 @@ final class AIUsageHistoryWindowController: NSObject, NSWindowDelegate {
             window.contentView = NSHostingView(rootView: AIUsageHistoryView(store: store))
             window.center()
             self.window = window
+            // A menu-bar app's window can appear before macOS grants it keyboard focus.
+            Task { [weak store] in await store?.reload() }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -471,20 +473,14 @@ private struct HistoryGridInteraction: View {
 
     var body: some View {
         GeometryReader { geometry in
-            Color.clear.contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    let next: Int?
-                    switch phase {
-                    case .active(let point): next = layout.cell(at: point, days: report.calendar.days)
-                    case .ended: next = nil
-                    }
-                    if hoveredIndex != next { hoveredIndex = next }
-                }
-                .onTapGesture { point in
-                    guard let index = layout.cell(at: point, days: report.calendar.days) else { return }
-                    let key = report.calendar.days[index].key
-                    selectedDay = selectedDay == key ? nil : key
-                }
+            HistoryGridPointer { point in
+                let next = point.flatMap { layout.cell(at: $0, days: report.calendar.days) }
+                if hoveredIndex != next { hoveredIndex = next }
+            } select: { point in
+                guard let index = layout.cell(at: point, days: report.calendar.days) else { return }
+                let key = report.calendar.days[index].key
+                selectedDay = selectedDay == key ? nil : key
+            }
             if let index = hoveredIndex {
                 let rect = layout.rect(index)
                 let key = report.calendar.days[index].key
@@ -566,5 +562,56 @@ private struct HistoryDayTooltip: View {
             Spacer(minLength: 4)
             Text(value).monospacedDigit().lineLimit(1)
         }.font(.system(size: 10))
+    }
+}
+
+/// A single AppKit tracking area handles the canvas, including the first click in
+/// an inactive menu-bar window. Never intercept mouse events from other windows.
+struct HistoryGridPointer: NSViewRepresentable {
+    let hover: (CGPoint?) -> Void
+    let select: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> TrackingView { TrackingView() }
+
+    func updateNSView(_ view: TrackingView, context: Context) {
+        view.hover = hover
+        view.select = select
+    }
+
+    final class TrackingView: NSView {
+        var hover: ((CGPoint?) -> Void)?
+        var select: ((CGPoint) -> Void)?
+        private var start: CGPoint?
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            addTrackingArea(NSTrackingArea(rect: .zero,
+                options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved, .enabledDuringMouseDrag],
+                owner: self))
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+        override func mouseMoved(with event: NSEvent) { hover?(convert(event.locationInWindow, from: nil)) }
+        override func mouseExited(with event: NSEvent) { hover?(nil) }
+        override func mouseDragged(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            if let start, hypot(point.x - start.x, point.y - start.y) > 3 { self.start = nil }
+            hover?(point)
+        }
+        override func mouseDown(with event: NSEvent) {
+            start = convert(event.locationInWindow, from: nil)
+            hover?(start)
+        }
+        override func mouseUp(with event: NSEvent) {
+            defer { start = nil }
+            guard let start else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            if hypot(point.x - start.x, point.y - start.y) <= 3 { select?(start) }
+        }
     }
 }
