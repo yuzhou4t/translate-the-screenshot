@@ -2,7 +2,7 @@ import Foundation
 
 protocol AIUsageSecretReading: AnyObject {
     func containsAPIKey(account: String) -> Bool
-    func loadAPIKey(account: String) throws -> String?
+    func loadAPIKey(account: String, allowInteraction: Bool) throws -> String?
 }
 
 extension KeychainService: AIUsageSecretReading {}
@@ -123,12 +123,12 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
             }
             return DesktopAIUsageProvider(id: id)
         case .deepSeek:
-            guard let apiKey = resolvedDeepSeekKey() else {
+            guard let apiKey = try resolvedDeepSeekKey() else {
                 throw AIUsageFailure.notConfigured("请配置 DeepSeek 监控 Key，或启用翻译 Key 复用。")
             }
             return DeepSeekUsageProvider(apiKey: apiKey)
         case .miniMax:
-            guard let apiKey = key(account: Self.miniMaxUsageKeyAccount) else {
+            guard let apiKey = try key(account: Self.miniMaxUsageKeyAccount) else {
                 throw AIUsageFailure.notConfigured("请配置 MiniMax Coding Plan Key。")
             }
             return MiniMaxUsageProvider(
@@ -143,15 +143,15 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
         }
     }
 
-    private func resolvedDeepSeekKey() -> String? {
-        if let override = key(account: Self.deepSeekUsageKeyAccount) {
+    private func resolvedDeepSeekKey() throws -> String? {
+        if let override = try key(account: Self.deepSeekUsageKeyAccount) {
             return override
         }
         guard settingsStore.settings.deepSeekUsesTranslationKey,
               configurationStore.providerConfig(for: .deepSeek) != nil else {
             return nil
         }
-        return key(account: TranslationProviderID.deepSeek.rawValue)
+        return try key(account: TranslationProviderID.deepSeek.rawValue)
     }
 
     private func hasDeepSeekKey() -> Bool {
@@ -166,11 +166,13 @@ final class AIUsageProviderRegistry: AIUsageProviderResolving {
         return keychainService.containsAPIKey(account: TranslationProviderID.deepSeek.rawValue)
     }
 
-    private func key(account: String) -> String? {
-        guard let value = try? keychainService.loadAPIKey(account: account) else {
-            return nil
+    private func key(account: String) throws -> String? {
+        do {
+            let value = try keychainService.loadAPIKey(account: account, allowInteraction: false)
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        } catch {
+            throw AIUsageFailure.authentication("请在订阅监控设置中解锁已保存的密钥。")
         }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

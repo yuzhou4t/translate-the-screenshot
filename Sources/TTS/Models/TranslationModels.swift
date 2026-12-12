@@ -198,6 +198,26 @@ struct ProviderConfig: Identifiable, Codable, Equatable {
     var model: String?
     var shouldFallbackOnAuthFailure: Bool
 
+    var usesSecretKey: Bool {
+        switch type {
+        case .tencent, .baidu, .volcengine: true
+        default: false
+        }
+    }
+
+    var credentialAccount: String? {
+        switch type {
+        case .myMemory, .codexSubscription: nil
+        case .tencent, .baidu, .volcengine: "\(id.rawValue).secretKey"
+        default: apiKeyRef
+        }
+    }
+
+    var credentialLabel: String {
+        if type == .volcengine { return "Secret Access Key" }
+        return usesSecretKey ? "Secret Key" : "API Key"
+    }
+
     static let openAICompatibleDefault = ProviderConfig(
         id: .openAICompatible,
         displayName: TranslationProviderID.openAICompatible.displayName,

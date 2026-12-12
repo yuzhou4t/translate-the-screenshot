@@ -72,7 +72,7 @@ final class ProviderRegistry {
 
         switch config.type {
         case .openAICompatible:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -110,7 +110,7 @@ final class ProviderRegistry {
         case .myMemory:
             return MyMemoryProvider()
         case .deepL:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -126,7 +126,7 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .google:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -142,8 +142,8 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .tencent:
-            let secretKeyAccount = secretKeyAccount(for: config.id)
-            guard let secretID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let secretKeyAccount = config.credentialAccount,
+                  let secretID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !secretID.isEmpty,
                   let secretKey = try keychainService.loadAPIKey(account: secretKeyAccount),
                   !secretKey.isEmpty else {
@@ -162,8 +162,8 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .volcengine:
-            let secretKeyAccount = secretKeyAccount(for: config.id)
-            guard let accessKeyID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let secretKeyAccount = config.credentialAccount,
+                  let accessKeyID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !accessKeyID.isEmpty,
                   let secretAccessKey = try keychainService.loadAPIKey(account: secretKeyAccount),
                   !secretAccessKey.isEmpty else {
@@ -182,7 +182,7 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .bing:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -199,8 +199,8 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .baidu:
-            let secretKeyAccount = secretKeyAccount(for: config.id)
-            guard let appID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let secretKeyAccount = config.credentialAccount,
+                  let appID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !appID.isEmpty,
                   let secretKey = try keychainService.loadAPIKey(account: secretKeyAccount),
                   !secretKey.isEmpty else {
@@ -218,7 +218,7 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .glm4Flash:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -237,7 +237,7 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .siliconFlow:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -256,7 +256,7 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .deepSeek:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -275,7 +275,7 @@ final class ProviderRegistry {
                 timeout: config.timeout
             )
         case .gemini:
-            guard let apiKeyRef = config.apiKeyRef,
+            guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),
                   !apiKey.isEmpty else {
                 throw TranslationProviderError.missingAPIKey
@@ -297,8 +297,8 @@ final class ProviderRegistry {
             throw TranslationProviderError.providerMessage("缺少火山翻译配置。")
         }
 
-        let secretKeyAccount = secretKeyAccount(for: .volcengine)
-        guard let accessKeyID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let secretKeyAccount = config.credentialAccount,
+              let accessKeyID = config.appID?.trimmingCharacters(in: .whitespacesAndNewlines),
               !accessKeyID.isEmpty,
               let secretAccessKey = try keychainService.loadAPIKey(account: secretKeyAccount),
               !secretAccessKey.isEmpty else {
@@ -345,9 +345,5 @@ final class ProviderRegistry {
         register(.init(id: .siliconFlow, displayName: TranslationProviderID.siliconFlow.displayName, type: .siliconFlow, isImplemented: true))
         register(.init(id: .deepSeek, displayName: TranslationProviderID.deepSeek.displayName, type: .deepSeek, isImplemented: true))
         register(.init(id: .gemini, displayName: TranslationProviderID.gemini.displayName, type: .gemini, isImplemented: true))
-    }
-
-    private func secretKeyAccount(for id: TranslationProviderID) -> String {
-        "\(id.rawValue).secretKey"
     }
 }

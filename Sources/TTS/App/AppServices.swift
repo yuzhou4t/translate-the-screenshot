@@ -43,7 +43,7 @@ final class AppServices {
             await self.providerRegistry.resetCodexSubscriptionSession()
         },
         onDidSwitch: { [weak self] in
-            self?.aiUsageStore.refreshNow()
+            self?.aiUsageStore.credentialsDidChange(for: .codex)
         }
     )
     lazy var imageOverlayTranslationWindowController = ImageOverlayTranslationWindowController(

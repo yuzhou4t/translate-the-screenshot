@@ -133,9 +133,12 @@ struct AIUsageSettingsView: View {
                     }
                     SettingsSecureField(
                         title: "监控专用 API Key（可选，优先于翻译 Key）",
-                        placeholder: "保存在 macOS Keychain",
+                        placeholder: "留空保留已保存的密钥",
                         text: $viewModel.deepSeekUsageAPIKey
                     )
+                    ConfirmKeyDeletion(title: "删除已保存的DeepSeek 监控密钥", service: "DeepSeek 监控") {
+                        viewModel.deleteCredential(for: .deepSeek)
+                    }.controlSize(.small)
                 }
 
                 settingsDivider
@@ -161,14 +164,17 @@ struct AIUsageSettingsView: View {
                     }
                     SettingsSecureField(
                         title: "Coding Plan API Key",
-                        placeholder: "保存在 macOS Keychain",
+                        placeholder: "留空保留已保存的密钥",
                         text: $viewModel.miniMaxUsageAPIKey
                     )
+                    ConfirmKeyDeletion(title: "删除已保存的MiniMax 监控密钥", service: "MiniMax 监控") {
+                        viewModel.deleteCredential(for: .miniMax)
+                    }.controlSize(.small)
                 }
 
                 if !viewModel.lockedCredentialAccounts.isEmpty {
                     Button("解锁已保存的监控密钥") { viewModel.unlockCredentials() }
-                    Text("打开设置不会自动请求钥匙串授权；未解锁且留空的密钥会保留。")
+                    Text("只有主动解锁或保存时，才可能需要授权。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -379,21 +385,28 @@ final class AIUsageSettingsViewModel: ObservableObject {
     }
 
     func saveCredentialSettings() {
-        settingsStore.setDeepSeekUsesTranslationKey(deepSeekUsesTranslationKey)
-        settingsStore.setMiniMaxRegion(miniMaxRegion)
         do {
-            try saveKey(
+            try keychainService.saveIfEntered(
                 deepSeekUsageAPIKey,
                 account: AIUsageProviderRegistry.deepSeekUsageKeyAccount
             )
-            try saveKey(
+            try keychainService.saveIfEntered(
                 miniMaxUsageAPIKey,
                 account: AIUsageProviderRegistry.miniMaxUsageKeyAccount
             )
+            settingsStore.setDeepSeekUsesTranslationKey(deepSeekUsesTranslationKey)
+            settingsStore.setMiniMaxRegion(miniMaxRegion)
+            if !deepSeekUsageAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lockedCredentialAccounts.remove(AIUsageProviderRegistry.deepSeekUsageKeyAccount)
+            }
+            if !miniMaxUsageAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lockedCredentialAccounts.remove(AIUsageProviderRegistry.miniMaxUsageKeyAccount)
+            }
             statusMessage = "订阅监控凭据已保存。"
             statusIsError = false
             reloadPreferences()
-            usageStore.refreshNow()
+            usageStore.credentialsDidChange(for: .deepSeek)
+            usageStore.credentialsDidChange(for: .miniMax)
         } catch {
             statusMessage = error.localizedDescription
             statusIsError = true
@@ -408,14 +421,23 @@ final class AIUsageSettingsViewModel: ObservableObject {
         usageStore.refreshNow()
     }
 
-    private func saveKey(_ value: String, account: String) throws {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        // An unread key must never be interpreted as a request to delete it.
-        if lockedCredentialAccounts.contains(account), trimmed.isEmpty { return }
-        if trimmed.isEmpty {
+    func deleteCredential(for id: AIUsageProviderID) {
+        let account: String
+        switch id {
+        case .deepSeek: account = AIUsageProviderRegistry.deepSeekUsageKeyAccount
+        case .miniMax: account = AIUsageProviderRegistry.miniMaxUsageKeyAccount
+        default: return
+        }
+        do {
             try keychainService.deleteAPIKey(account: account)
-        } else {
-            try keychainService.saveAPIKey(trimmed, account: account)
+            lockedCredentialAccounts.remove(account)
+            if id == .deepSeek { deepSeekUsageAPIKey = "" } else { miniMaxUsageAPIKey = "" }
+            statusMessage = "已删除 \(id.displayName) 监控密钥。"
+            statusIsError = false
+            usageStore.credentialsDidChange(for: id)
+        } catch {
+            statusMessage = error.localizedDescription
+            statusIsError = true
         }
     }
 

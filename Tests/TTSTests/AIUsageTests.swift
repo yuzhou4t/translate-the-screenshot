@@ -55,6 +55,22 @@ struct AIUsageTests {
         #expect(binary == "/bin/sh")
     }
 
+    @Test("Finder can find a CLI outside its PATH and ignores relative directories")
+    func codexFinderBinarySearch() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let candidate = dir.appendingPathComponent("codex")
+        try FileManager.default.createSymbolicLink(atPath: candidate.path, withDestinationPath: "/bin/sh")
+        #expect(AIUsageBinaryLocator.codexBinary(environment: ["PATH": "."], bundledCandidates: [],
+                    fallbackCandidates: [candidate.path]) == candidate.path)
+        #expect(AIUsageBinaryLocator.codexBinary(environment: ["PATH": dir.path], bundledCandidates: [],
+                    fallbackCandidates: ["/bin/sh"]) == candidate.path)
+        #expect(AIUsageBinaryLocator.bundledCodexCandidates.contains {
+            $0.hasSuffix("/Applications/Codex.app/Contents/Resources/codex") && !$0.hasPrefix("/Applications/")
+        })
+    }
+
     @Test("Codex parses standard, Spark, and credits buckets")
     func codexParsing() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -637,6 +653,54 @@ struct AIUsageTests {
         #expect(store.states[.cursor]?.snapshot?.metrics.first?.remainingFraction == 0.7)
     }
 
+    @MainActor @Test("Old Codex results cannot replace the new account or survive a hidden account change")
+    func codexSwitchDuringBulkRefresh() async throws {
+        let suite = "TTSTests.CodexRace.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.codex])
+        let gate = CursorRefreshRaceGate()
+        let old = FakeAIUsageProvider(id: .codex) { try await gate.fetch() }
+        let resolver = FakeAIUsageProviderResolver(providers: [.codex: old])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        let first = Task { await store.refreshAll() }
+        await gate.waitForFirstRequest()
+        resolver.providers[.codex] = FakeAIUsageProvider(id: .codex) {
+            AIUsageSnapshot(providerID: .codex,
+                metrics: [.quotaWindow(label: "5 小时", remainingFraction: 0.8, resetsAt: nil)],
+                planName: "New plan", source: "fixture", updatedAt: .now)
+        }
+        await store.credentialsDidChange(for: .codex)?.value
+        #expect(store.states[.codex]?.snapshot?.planName == "New plan")
+        await gate.releaseFirstRequest()
+        await first.value
+        #expect(store.states[.codex]?.failure == nil)
+        #expect(store.states[.codex]?.snapshot?.planName == "New plan")
+        settings.setProviderVisible(false, id: .codex)
+        #expect(store.credentialsDidChange(for: .codex) == nil)
+        #expect(store.states[.codex] == nil)
+        let reloaded = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        #expect(reloaded.states[.codex] == nil)
+    }
+
+    @MainActor @Test("Failed providers respect refresh intervals and do not trigger a full popover refresh")
+    func staleUsageIsCheckedPerProvider() async throws {
+        let suite = "TTSTests.StaleUsage.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.grok])
+        let resolver = FakeAIUsageProviderResolver(providers: [:])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        await store.refreshAll()
+        let attempt = try #require(store.states[.grok]?.lastAttemptAt)
+        #expect(store.staleProviderIDs(at: attempt.addingTimeInterval(30)).isEmpty)
+        settings.setProviderVisible(true, id: .codex)
+        #expect(store.staleProviderIDs(at: attempt.addingTimeInterval(30)) == [.codex])
+        #expect(Set(store.staleProviderIDs(at: attempt.addingTimeInterval(61))) == [.codex, .grok])
+    }
+
     @Test("Settings preserve order and keep newly registered providers hidden")
     @MainActor
     func settingsOrdering() {
@@ -693,6 +757,11 @@ struct AIUsageTests {
 
         let first = try registry.makeProvider(for: .deepSeek) as? DeepSeekUsageProvider
         #expect(first?.apiKey == "monitor-key")
+        secrets.locked.insert(AIUsageProviderRegistry.deepSeekUsageKeyAccount)
+        #expect(throws: AIUsageFailure.self) { try registry.makeProvider(for: .deepSeek) }
+        #expect(secrets.loadCount == 2)
+        #expect(secrets.interactionRequests == [false, false])
+        secrets.locked.removeAll()
 
         secrets.values.removeValue(forKey: AIUsageProviderRegistry.deepSeekUsageKeyAccount)
         let fallback = try registry.makeProvider(for: .deepSeek) as? DeepSeekUsageProvider
@@ -1247,6 +1316,8 @@ private final class FakeCodexDesktop: CodexDesktopControlling {
 private final class FakeAIUsageSecretReader: AIUsageSecretReading {
     var values: [String: String]
     private(set) var loadCount = 0
+    var locked = Set<String>()
+    private(set) var interactionRequests: [Bool] = []
 
     init(values: [String: String]) {
         self.values = values
@@ -1256,8 +1327,10 @@ private final class FakeAIUsageSecretReader: AIUsageSecretReading {
         values[account]?.isEmpty == false
     }
 
-    func loadAPIKey(account: String) throws -> String? {
+    func loadAPIKey(account: String, allowInteraction: Bool) throws -> String? {
         loadCount += 1
+        interactionRequests.append(allowInteraction)
+        if locked.contains(account) { throw KeychainServiceError.invalidData }
         return values[account]
     }
 }

@@ -88,35 +88,63 @@ final class AIUsageStore: ObservableObject {
         settingsStore.seedInitialProviderVisibility(detectedProviderIDs)
         settingsStore.enableDesktopProvidersIfNeeded(detected: detectedProviderIDs)
         refreshLoop = Task { [weak self] in
-            guard let self else { return }
-            await self.refreshAll()
+            await self?.refreshAll()
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(5 * 60))
                 } catch {
                     return
                 }
-                await self.refreshAll()
+                await self?.refreshAll()
             }
         }
     }
 
-    func refreshIfStale() {
-        let needsRefresh = visibleProviderIDs.contains { id in
-            guard let snapshot = states[id]?.snapshot else { return true }
-            return Date.now.timeIntervalSince(snapshot.updatedAt) > 60
+    func staleProviderIDs(at now: Date) -> [AIUsageProviderID] {
+        visibleProviderIDs.filter { id in
+            guard let state = states[id] else { return true }
+            guard !state.isRefreshing else { return false }
+            guard let date = state.lastAttemptAt ?? state.snapshot?.updatedAt else { return true }
+            return now.timeIntervalSince(date) > 60
         }
-        guard needsRefresh else { return }
-        Task { await refreshAll() }
+    }
+
+    func refreshIfStale() {
+        guard !isRefreshing else { return }
+        let ids = staleProviderIDs(at: .now)
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in await self?.refresh(ids) }
     }
 
     func refreshNow() {
-        Task { await refreshAll() }
+        Task { [weak self] in await self?.refreshAll() }
+    }
+
+    /// A credential change invalidates in-flight results and the persisted snapshot immediately.
+    /// It must work even while a different provider is holding the bulk refresh open.
+    @discardableResult
+    func credentialsDidChange(for id: AIUsageProviderID) -> Task<Void, Never>? {
+        requestVersions[id, default: 0] += 1
+        let version = requestVersions[id]
+        states[id] = nil
+        persistSnapshots()
+        guard visibleProviderIDs.contains(id) else { return nil }
+        return Task { [weak self] in
+            guard let self, self.requestVersions[id] == version, self.visibleProviderIDs.contains(id) else { return }
+            await self.refreshProvider(id)
+        }
     }
 
     func refreshAll() async {
+        await refresh(visibleProviderIDs)
+    }
+
+    private func refresh(_ requested: [AIUsageProviderID]) async {
         guard !isRefreshing else { return }
-        let ids = visibleProviderIDs.filter { !connectingProviders.contains($0) }
+        let visible = Set(visibleProviderIDs)
+        let ids = requested.filter {
+            visible.contains($0) && !connectingProviders.contains($0) && states[$0]?.isRefreshing != true
+        }
         guard !ids.isEmpty else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -199,6 +227,10 @@ final class AIUsageStore: ObservableObject {
     func refreshProvider(_ id: AIUsageProviderID) async {
         requestVersions[id, default: 0] += 1
         let version = requestVersions[id]!
+        var state = states[id] ?? .empty
+        state.isRefreshing = true
+        state.failure = nil
+        states[id] = state
         do {
             let snapshot = try await providerRegistry.makeProvider(for: id).fetchUsage()
             guard requestVersions[id] == version else { return }
