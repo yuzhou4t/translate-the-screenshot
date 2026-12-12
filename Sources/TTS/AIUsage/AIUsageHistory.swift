@@ -24,11 +24,20 @@ struct AIUsageHistoryRecord: Codable, Sendable {
     var estimatedSpeedSamples: Int64? = nil
     var speedTimingSource: String? = nil
 
-    var toolName: String {
-        ["codex": "Codex", "agy": "Antigravity", "gemini": "Gemini CLI",
-         "grokbuild": "Grok Build", "grokBot": "Grok Bot", "cursor": "Cursor",
-         "claude": "Claude Code", "pi": "Pi", "opencode": "OpenCode"][tool] ?? tool
+    private static let toolNames = [
+        "codex": "Codex", "agy": "Antigravity", "gemini": "Gemini CLI",
+        "grokbuild": "Grok Build", "grokBot": "Grok Bot", "cursor": "Cursor",
+        "claude": "Claude Code", "pi": "Pi", "opencode": "OpenCode"
+    ]
+
+    static func displayName(for tool: String) -> String { toolNames[tool] ?? tool }
+
+    struct Bucket: Hashable {
+        let day: String
+        let tool: String
+        let model: String
     }
+    var bucket: Bucket { Bucket(day: day, tool: tool, model: model) }
 }
 
 /// Keep measured generation time and estimated session duration separate when combining models/devices.
@@ -43,29 +52,42 @@ struct AIUsageHistorySpeed: Sendable {
     private var nativeTextOutput: Int64 = 0
     private var nativeStreamingMs: Int64 = 0
     private var nativeOverallSamples: Int64 = 0
-    private var measuredDays: [String] = []
-    private var estimatedDays: [String] = []
-    private var nativeDays: [String] = []
+    private struct DayRange: Sendable {
+        var first = ""
+        var last = ""
 
-    init(_ records: [AIUsageHistoryRecord]) {
-        for r in records {
-            if r.speedTimingSource == "antigravity-native" {
-                nativeTextOutput += r.speedOutputTokens ?? 0
-                nativeStreamingMs += r.speedGenerationMs ?? 0
-                nativeTextSamples += r.speedSamples ?? 0
-                nativeOverallSamples += r.estimatedSpeedSamples ?? 0
-                if (r.speedSamples ?? 0) > 0 { nativeDays.append(r.day) }
-            } else {
-                output += r.speedOutputTokens ?? 0
-                generationMs += r.speedGenerationMs ?? 0
-                samples += r.speedSamples ?? 0
-                if (r.speedSamples ?? 0) > 0 { measuredDays.append(r.day) }
-            }
-            estimatedOutput += r.estimatedSpeedOutputTokens ?? 0
-            estimatedDurationMs += r.estimatedSpeedDurationMs ?? 0
-            estimatedSamples += r.estimatedSpeedSamples ?? 0
-            if (r.estimatedSpeedSamples ?? 0) > 0 { estimatedDays.append(r.day) }
+        mutating func include(_ day: String) {
+            if first.isEmpty || day < first { first = day }
+            if day > last { last = day }
         }
+
+        var text: String { "\(first) 至 \(last)" }
+    }
+    private var measuredDays = DayRange()
+    private var estimatedDays = DayRange()
+    private var nativeDays = DayRange()
+
+    init(_ records: [AIUsageHistoryRecord] = []) {
+        for record in records { add(record) }
+    }
+
+    mutating func add(_ r: AIUsageHistoryRecord) {
+        if r.speedTimingSource == "antigravity-native" {
+            nativeTextOutput += r.speedOutputTokens ?? 0
+            nativeStreamingMs += r.speedGenerationMs ?? 0
+            nativeTextSamples += r.speedSamples ?? 0
+            nativeOverallSamples += r.estimatedSpeedSamples ?? 0
+            if (r.speedSamples ?? 0) > 0 { nativeDays.include(r.day) }
+        } else {
+            output += r.speedOutputTokens ?? 0
+            generationMs += r.speedGenerationMs ?? 0
+            samples += r.speedSamples ?? 0
+            if (r.speedSamples ?? 0) > 0 { measuredDays.include(r.day) }
+        }
+        estimatedOutput += r.estimatedSpeedOutputTokens ?? 0
+        estimatedDurationMs += r.estimatedSpeedDurationMs ?? 0
+        estimatedSamples += r.estimatedSpeedSamples ?? 0
+        if (r.estimatedSpeedSamples ?? 0) > 0 { estimatedDays.include(r.day) }
     }
 
     var measuredRate: Double? { samples > 0 && generationMs > 0 ? Double(output) * 1000 / Double(generationMs) : nil }
@@ -80,27 +102,24 @@ struct AIUsageHistorySpeed: Sendable {
         return "≈" + String(format: "%.1f", rate)
     }
     var explanation: String {
-        func range(_ days: [String]) -> String {
-            (days.min() ?? "") + " 至 " + (days.max() ?? "")
-        }
         var result: String
         if estimatedRate != nil {
-            result = "统一比较口径：输出 Tokens 合计 ÷ 对应总耗时合计（含等待）。不含输入与缓存，不平均每条请求的速度。\n\(estimatedSamples.formatted()) 个样本 · \(range(estimatedDays))\n仅计输出不少于 200 Tokens、总耗时不少于 1 秒的明细。"
+            result = "统一比较口径：输出 Tokens 合计 ÷ 对应总耗时合计（含等待）。不含输入与缓存，不平均每条请求的速度。\n\(estimatedSamples.formatted()) 个样本 · \(estimatedDays.text)\n仅计输出不少于 200 Tokens、总耗时不少于 1 秒的明细。"
             if nativeOverallSamples > 0 {
                 result += "\nAntigravity 使用含思考的输出 Tokens，以及原生首字等待 + 流式时长。"
             }
             if estimatedSamples > nativeOverallSamples {
-                result += "\nCodex 等会话使用源日志估算的总耗时，计时精度与原生记录不同。"
+                result += "\n其他样本使用代理总耗时或会话日志估算时长，计时精度与原生记录不同。"
             }
             result += "\n≈ 标记含等待的整体速率。"
         } else {
             result = "缺少含等待的总耗时样本，无法按统一口径比较；主列显示 —。"
         }
         if let rate = nativeTextRate {
-            result += String(format: "\n补充：Antigravity 纯文本流式速度 %.1f tok/s（%lld 个样本，%@），不含思考 Tokens 和首字等待，不用于主列比较。", rate, nativeTextSamples, range(nativeDays))
+            result += String(format: "\n补充：Antigravity 纯文本流式速度 %.1f tok/s（%lld 个样本，%@），不含思考 Tokens 和首字等待，不用于主列比较。", rate, nativeTextSamples, nativeDays.text)
         }
         if let rate = measuredRate {
-            result += String(format: "\n补充：路由生成速度 %.1f tok/s（%lld 个样本，%@），已扣除首字等待，不用于主列比较。", rate, samples, range(measuredDays))
+            result += String(format: "\n补充：路由生成速度 %.1f tok/s（%lld 个样本，%@），已扣除首字等待，不用于主列比较。", rate, samples, measuredDays.text)
         }
         return result
     }
@@ -118,24 +137,40 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= 32 * 1024 * 1024 else { throw HistoryError.message("统计文件超过 32 MB。") }
         let value = try JSONDecoder().decode(Self.self, from: data)
+        try value.validate()
+        return value
+    }
+
+    func validate() throws {
+        let value = self
+        let sourcePrefix = scope == "device" ? "cc-switch:" : "cursor-account:"
         guard value.version == 1, ["device", "account"].contains(value.scope),
-              value.sourceID.hasPrefix(value.scope == "device" ? "cc-switch:" : "cursor-account:"),
+              value.sourceID.hasPrefix(sourcePrefix), sourceID.count > sourcePrefix.count,
               value.sourceID.count <= 200, !value.label.isEmpty, value.label.count <= 120,
               value.records.count <= 150_000, historyDate(value.capturedAt) != nil,
               (value.timingWarning?.count ?? 0) <= 300 else {
             throw HistoryError.message("无法识别统计文件格式；已有数据已保留。")
         }
-        var keys = Set<String>()
+        var keys = Set<AIUsageHistoryRecord.Bucket>()
+        keys.reserveCapacity(value.records.count)
+        var days = Set<String>()
+        let dayFormat = ISO8601DateFormatter()
+        dayFormat.formatOptions = [.withFullDate]
         var counters = [Int64](repeating: 0, count: 13)
         for r in value.records {
-            guard r.day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
-                  r.model.count <= 300, r.tool.count <= 100,
+            if days.insert(r.day).inserted {
+                guard r.day.utf8.count == 10, let date = dayFormat.date(from: r.day),
+                      dayFormat.string(from: date) == r.day else {
+                    throw HistoryError.message("统计日期无效，未覆盖已有数据。")
+                }
+            }
+            guard r.model.count <= 300, r.tool.count <= 100,
                   [r.requests, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens,
                    r.totalTokens, r.missingTokenRows].allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
                   r.missingTokenRows <= r.requests,
                   r.costUSD.map({ $0.isFinite && $0 >= 0 && $0 <= 1_000_000_000_000 }) ?? true,
                   (r.missingCostRows ?? 0) >= 0, (r.missingCostRows ?? 0) <= r.requests,
-                  keys.insert("\(r.day)\u{0}\(r.tool)\u{0}\(r.model)").inserted else {
+                  keys.insert(r.bucket).inserted else {
                 throw HistoryError.message("统计记录存在异常，未覆盖已有数据。")
             }
             let timing = [r.speedOutputTokens ?? 0, r.speedGenerationMs ?? 0, r.speedSamples ?? 0,
@@ -143,8 +178,9 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
             let native = r.speedTimingSource == "antigravity-native" && r.tool == "agy"
             guard timing.allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
                   r.speedTimingSource == nil || native,
-                  (native ? max(timing[2],timing[5]) : timing[2]+timing[5]) <= r.requests,
-                  (native ? max(timing[0],timing[3]) : timing[0]+timing[3]) <= r.outputTokens,
+                  // One call can contribute to both elapsed and generation-only clocks.
+                  max(timing[2], timing[5]) <= r.requests,
+                  max(timing[0], timing[3]) <= r.outputTokens,
                   (timing[2] == 0 ? timing[0] == 0 && timing[1] == 0 : timing[0] > 0 && timing[1] > 0),
                   (timing[5] == 0 ? timing[3] == 0 && timing[4] == 0 : timing[3] > 0 && timing[4] > 0) else {
                 throw HistoryError.message("速度计时数据不完整，未覆盖已有统计。")
@@ -158,7 +194,6 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
                 counters[i] += values[i]
             }
         }
-        return value
     }
 }
 
@@ -195,7 +230,9 @@ enum CCSwitchHistoryReader {
             func n(_ i: Int32) -> Int64 { sqlite3_column_int64(statement, i) }
             records.append(AIUsageHistoryRecord(day: text(0), tool: text(1), model: text(2), requests: n(3),
                 inputTokens: n(4), outputTokens: n(5), cacheReadTokens: n(6), cacheWriteTokens: n(7),
-                totalTokens: n(8), missingTokenRows: n(9), costUSD: sqlite3_column_double(statement, 10), missingCostRows: n(11),
+                totalTokens: n(8), missingTokenRows: n(9),
+                costUSD: sqlite3_column_type(statement, 10) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 10),
+                missingCostRows: n(11),
                 speedOutputTokens: n(12), speedGenerationMs: n(13), speedSamples: n(14),
                 estimatedSpeedOutputTokens: n(15), estimatedSpeedDurationMs: n(16), estimatedSpeedSamples: n(17)))
             status = sqlite3_step(statement)
@@ -256,10 +293,10 @@ final class AIUsageHistoryStore: ObservableObject {
         var snapshot = incoming
         if let old = snapshots.first(where: { $0.sourceID == snapshot.sourceID }) {
             if snapshot.timingWarning != nil {
-                let prior = Dictionary(uniqueKeysWithValues: old.records.map { ("\($0.day)\u{0}\($0.tool)\u{0}\($0.model)",$0) })
+                let prior = Dictionary(uniqueKeysWithValues: old.records.map { ($0.bucket, $0) })
                 for i in snapshot.records.indices {
                     let r = snapshot.records[i]
-                    guard let p = prior["\(r.day)\u{0}\(r.tool)\u{0}\(r.model)"], p.speedTimingSource == "antigravity-native",
+                    guard let p = prior[r.bucket], p.speedTimingSource == "antigravity-native",
                           max(p.speedSamples ?? 0,p.estimatedSpeedSamples ?? 0) <= r.requests,
                           max(p.speedOutputTokens ?? 0,p.estimatedSpeedOutputTokens ?? 0) <= r.outputTokens else { continue }
                     snapshot.records[i].speedOutputTokens = p.speedOutputTokens

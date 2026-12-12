@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from usage_history import atomic_json, cursor_csv, cycle, export_cc, merge_snapshot
+from usage_history import atomic_json, cursor_csv, cycle, export_cc, save_snapshot, snapshot_time
 
 
 def run(config_path, force=False):
@@ -34,16 +34,12 @@ def run(config_path, force=False):
                 return
         try:
             data = action()
-            if not data or data.get('version') != 1 or not isinstance(data.get('records'), list):
-                raise ValueError('Unsupported usage snapshot')
-            stamp = dt.datetime.fromisoformat(data['capturedAt'].replace('Z','+00:00'))
+            stamp = snapshot_time(data)
             if stamp.astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat() < cycle():
                 raise ValueError('Source export is out of date')
             name_hash = hashlib.sha256(data['sourceID'].encode()).hexdigest()
             output = folder/(name_hash+'.json')
-            if output.exists():
-                data = merge_snapshot(json.loads(output.read_text(encoding='utf-8')), data)
-            atomic_json(output, data)
+            save_snapshot(output, data)
             statuses[name] = dict(cycle=cycle(), attemptDate=local_day,
                 updatedAt=now.isoformat(timespec='seconds'), status='ok')
         except Exception:
@@ -68,7 +64,10 @@ def run(config_path, force=False):
                 '-o','ConnectTimeout=12',remote['target'],'powershell.exe','-NoProfile','-NonInteractive',
                 '-EncodedCommand',encoded], capture_output=True, timeout=90, check=True).stdout.decode('utf-8-sig')
             # Exporter writes one summary line before the JSON document.
-            return json.loads(output.splitlines()[-1])
+            result = json.loads(output.splitlines()[-1])
+            if result['sourceID'] != 'cc-switch:' + remote['deviceID'] or remote['deviceID'] == config['deviceID']:
+                raise ValueError('Unexpected or duplicate device identity')
+            return result
         save_source('Windows', windows)
     if config.get('ego'):
         def cursor():
@@ -97,5 +96,5 @@ if __name__ == '__main__':
         try:
             fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
-            sys.exit(0)
+            sys.exit(2)
         sys.exit(run(a.config, a.force))

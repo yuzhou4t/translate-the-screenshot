@@ -104,9 +104,9 @@ def enrich(snapshot, known_request_ids, roots=None):
         for path in folder.glob('*.db'):
             if path.is_symlink() or path.resolve().parent != folder.resolve():
                 raise ValueError('Unexpected native database location')
+            if len(paths) >= MAX_DATABASES:
+                raise ValueError('Native database budget exceeded')
             paths.append(path)
-    if len(paths) > MAX_DATABASES:
-        raise ValueError('Native database budget exceeded')
     if not paths:
         raise ValueError('Native Antigravity sources unavailable')
     deadline = time.monotonic()+MAX_SECONDS
@@ -115,30 +115,38 @@ def enrich(snapshot, known_request_ids, roots=None):
     for path in sorted(paths):
         c = read_only(path)
         try:
+            c.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
             c.execute('PRAGMA query_only=ON')
             c.execute('BEGIN')
-            for step, metadata_size, metadata in c.execute('SELECT idx,length(metadata),CASE WHEN length(metadata)<=1048576 THEN metadata ELSE NULL END FROM steps WHERE step_type=15 AND status=3 ORDER BY idx'):
+            # Check identity and length before fetching a blob, even if decoding later
+            # skips the row. Unrelated steps never need to load their metadata.
+            steps = c.execute('SELECT idx,length(metadata) FROM steps WHERE step_type=15 AND status=3 ORDER BY idx')
+            for step, metadata_size in steps:
                 row_count += 1
                 if row_count > MAX_ROWS or time.monotonic() > deadline:
                     raise ValueError('Native scan budget exceeded')
                 request_id = f'agy:{path.stem}:{step}'
                 if request_id not in known_request_ids:
                     continue
-                if (metadata_size or 0) > 1024 * 1024:
+                metadata_size = metadata_size or 0
+                if metadata_size > min(1024 * 1024, MAX_BYTES - byte_count):
                     raise ValueError('Native step metadata budget exceeded')
-                byte_count += len(metadata or b'')
+                byte_count += metadata_size
+                metadata = c.execute('SELECT metadata FROM steps WHERE idx=?', (step,)).fetchone()[0]
                 m = fields(metadata or b'', {1, 12, 20})
                 if 20 not in m:
                     continue
                 index = message(m[20], {3}).get(3, 0)
                 if not isinstance(index, int) or not 0 <= index < 2**63:
                     raise ValueError('Invalid generation reference')
-                found = c.execute('SELECT length(data),CASE WHEN length(data)<=16777216 THEN data ELSE NULL END FROM gen_metadata WHERE idx=?', (index,)).fetchone()
+                remaining = min(16 * 1024 * 1024, MAX_BYTES - byte_count)
+                found = c.execute('SELECT length(data),CASE WHEN length(data)<=? THEN data END '
+                                  'FROM gen_metadata WHERE idx=?', (remaining, index)).fetchone()
                 if not found:
                     continue
-                byte_count += found[0]
-                if found[0] > 16 * 1024 * 1024 or byte_count > MAX_BYTES:
+                if found[0] is None or found[0] > remaining:
                     raise ValueError('Native metadata byte budget exceeded')
+                byte_count += found[0]
                 g = fields(found[1], {1, 4})
                 # Only the generation's own step can supply its clock; never borrow it for a retry.
                 if 1 not in g or 4 not in g or 12 not in m or g[4] != m[12]:

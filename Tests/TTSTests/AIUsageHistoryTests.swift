@@ -49,6 +49,27 @@ struct AIUsageHistoryTests {
         try #require(bitmap.representation(using: .png,properties: [:])).write(to: URL(fileURLWithPath: output))
     }
 
+    @Test func overlappingProxyClocksRemainComparableAndCalendarDaysMustExist() throws {
+        var value = snapshot(tokens: 600)
+        value.records[0].outputTokens = 500
+        value.records[0].speedOutputTokens = 500
+        value.records[0].speedGenerationMs = 1000
+        value.records[0].speedSamples = 1
+        value.records[0].estimatedSpeedOutputTokens = 500
+        value.records[0].estimatedSpeedDurationMs = 2000
+        value.records[0].estimatedSpeedSamples = 1
+        try value.validate()
+        let speed = AIUsageHistorySpeed(value.records)
+        #expect(speed.estimatedRate == 250)
+        #expect(speed.measuredRate == 500)
+        value.records[0].day = "2026-02-29"
+        #expect(throws: HistoryError.self) { try value.validate() }
+        value.records[0].day = "2024-02-29"
+        try value.validate()
+        value.records[0].estimatedSpeedSamples = 2
+        #expect(throws: HistoryError.self) { try value.validate() }
+    }
+
     @Test func speedUsesCombinedTimeAndKeepsEstimatedSamplesSeparate() {
         var first = snapshot().records[0]
         first.speedOutputTokens = 1000; first.speedGenerationMs = 1000; first.speedSamples = 1

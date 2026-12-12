@@ -1,16 +1,16 @@
 -- CC Switch v4.0.21: cache-normalized input; recent details + archived daily rows.
 -- Only usage fields leave the source database. No providers, keys or conversation text.
 WITH proxies AS MATERIALIZED (
- SELECT * FROM proxy_request_logs WHERE COALESCE(data_source,'proxy')='proxy' AND status_code>=200 AND status_code<300
+ SELECT app_type, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+        input_token_semantics, created_at, model
+ FROM proxy_request_logs WHERE COALESCE(data_source,'proxy')='proxy' AND status_code>=200 AND status_code<300
 ), effective AS (
  SELECT l.* FROM proxy_request_logs l
  WHERE NOT (
   COALESCE(l.data_source,'proxy') IN ('session_log','codex_session','gemini_session','opencode_session')
   AND EXISTS (
    SELECT 1 FROM proxies p
-   WHERE COALESCE(p.data_source,'proxy')='proxy'
-    AND p.app_type IN (l.app_type,CASE WHEN l.app_type='claude' THEN 'claude-desktop' ELSE l.app_type END)
-    AND p.status_code>=200 AND p.status_code<300
+   WHERE p.app_type IN (l.app_type,CASE WHEN l.app_type='claude' THEN 'claude-desktop' ELSE l.app_type END)
     AND p.input_tokens=l.input_tokens AND p.output_tokens=l.output_tokens
     AND p.cache_read_tokens=l.cache_read_tokens
     AND (p.cache_creation_tokens=l.cache_creation_tokens
@@ -24,11 +24,11 @@ WITH proxies AS MATERIALIZED (
  SELECT *,
   CASE WHEN COALESCE(data_source,'proxy')='proxy' AND first_token_ms>=0
    AND output_tokens>=100 AND latency_ms-first_token_ms>=100 THEN 1 ELSE 0 END AS measured,
-  CASE WHEN COALESCE(data_source,'proxy')<>'proxy'
-   AND output_tokens>=200 AND latency_ms>=1000 THEN 1 ELSE 0 END AS estimated
+  -- The overall clock includes the wait even when the same call has a streaming clock.
+  CASE WHEN output_tokens>=200 AND latency_ms>=1000 THEN 1 ELSE 0 END AS estimated
  FROM effective
 ), combined AS (
- SELECT date(created_at,'unixepoch','localtime') AS day,app_type,model,
+ SELECT date(created_at,'unixepoch','+8 hours') AS day,app_type,model,
   1 AS requests,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,input_token_semantics,total_cost_usd,
   CASE WHEN measured=1 THEN output_tokens ELSE 0 END AS speed_output,
   CASE WHEN measured=1 THEN latency_ms-first_token_ms ELSE 0 END AS speed_ms,
@@ -57,7 +57,8 @@ SELECT day,tool,model,SUM(requests) AS requests,SUM(fresh_input) AS inputTokens,
  SUM(output_tokens) AS outputTokens,SUM(cache_read_tokens) AS cacheReadTokens,
  SUM(cache_creation_tokens) AS cacheWriteTokens,
  SUM(fresh_input+output_tokens+cache_read_tokens+cache_creation_tokens) AS totalTokens,
- 0 AS missingTokenRows,SUM(CAST(total_cost_usd AS REAL)) AS costUSD,0 AS missingCostRows,
+ 0 AS missingTokenRows,SUM(CAST(NULLIF(TRIM(total_cost_usd),'') AS REAL)) AS costUSD,
+ SUM(CASE WHEN NULLIF(TRIM(total_cost_usd),'') IS NULL THEN requests ELSE 0 END) AS missingCostRows,
  SUM(speed_output) AS speedOutputTokens,SUM(speed_ms) AS speedGenerationMs,SUM(speed_samples) AS speedSamples,
  SUM(est_output) AS estimatedSpeedOutputTokens,SUM(est_ms) AS estimatedSpeedDurationMs,SUM(est_samples) AS estimatedSpeedSamples
 FROM normalized GROUP BY day,tool,model ORDER BY day,tool,model;

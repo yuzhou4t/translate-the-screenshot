@@ -8,18 +8,100 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import sqlite3
 import tempfile
 from contextlib import closing
 
 
-def atomic_json(path, value):
+MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+MAX_RECORDS = 150_000
+MAX_COUNTER = 10**15
+REQUIRED_COUNTERS = ('requests', 'inputTokens', 'outputTokens', 'cacheReadTokens',
+                     'cacheWriteTokens', 'totalTokens', 'missingTokenRows')
+TIMING_COUNTERS = ('speedOutputTokens', 'speedGenerationMs', 'speedSamples',
+                   'estimatedSpeedOutputTokens', 'estimatedSpeedDurationMs', 'estimatedSpeedSamples')
+
+
+def snapshot_time(value):
+    text = value.get('capturedAt', '')
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})', text):
+        raise ValueError('Invalid capture time')
+    return dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
+
+
+def validate_snapshot(value):
+    """Keep scheduled imports within the same format and bounds as the macOS reader."""
+    prefixes = {'account': 'cursor-account:', 'device': 'cc-switch:'}
+    source = value['sourceID']
+    scope = value['scope']
+    records = value['records']
+    if (type(value['version']) is not int or value['version'] != 1 or scope not in prefixes
+            or not source.startswith(prefixes[scope]) or not len(prefixes[scope]) < len(source) <= 200
+            or not isinstance(value['label'], str) or not 0 < len(value['label']) <= 120
+            or not isinstance(records, list) or len(records) > MAX_RECORDS):
+        raise ValueError('Unsupported usage snapshot')
+    warning = value.get('timingWarning')
+    if warning is not None and (not isinstance(warning, str) or len(warning) > 300):
+        raise ValueError('Invalid timing warning')
+    snapshot_time(value)
+    keys = set()
+    totals = dict.fromkeys(REQUIRED_COUNTERS + TIMING_COUNTERS, 0)
+    for row in records:
+        day, tool, model = key = row['day'], row['tool'], row['model']
+        if (dt.date.fromisoformat(day).isoformat() != day or key in keys
+                or not isinstance(tool, str) or len(tool) > 100
+                or not isinstance(model, str) or len(model) > 300):
+            raise ValueError('Invalid or duplicate history bucket')
+        keys.add(key)
+        for field in totals:
+            count = row.get(field)
+            if count is None and field in TIMING_COUNTERS:
+                continue
+            if type(count) is not int or count < 0 or totals[field] + count > MAX_COUNTER:
+                raise ValueError('Invalid history counter')
+            totals[field] += count
+        cost, missing = row.get('costUSD'), row.get('missingCostRows')
+        if (row['missingTokenRows'] > row['requests']
+                or (missing is not None and (type(missing) is not int or not 0 <= missing <= row['requests']))
+                or (cost is not None and (type(cost) not in (int, float) or not 0 <= cost <= 10**12))):
+            raise ValueError('Invalid cost or coverage')
+        timing_source = row.get('speedTimingSource')
+        if timing_source is not None and (timing_source != 'antigravity-native' or tool != 'agy'):
+            raise ValueError('Invalid timing source')
+        for clock in (TIMING_COUNTERS[:3], TIMING_COUNTERS[3:]):
+            output, duration, samples = (row.get(k) or 0 for k in clock)
+            if (samples > row['requests'] or output > row['outputTokens']
+                    or bool(samples) != bool(output) or bool(samples) != bool(duration)):
+                raise ValueError('Incomplete timing information')
+
+
+def save_snapshot(path, value):
+    """Validate the final merged snapshot before replacing the previous file."""
+    path = Path(path)
+    validate_snapshot(value)
+    if path.exists():
+        if path.stat().st_size > MAX_SNAPSHOT_BYTES:
+            raise ValueError('Existing snapshot is too large')
+        old = json.loads(path.read_text(encoding='utf-8'))
+        validate_snapshot(old)
+        if snapshot_time(old) > snapshot_time(value):
+            raise ValueError('Older snapshot cannot replace newer data')
+        value = merge_snapshot(old, value)
+        validate_snapshot(value)
+    atomic_json(path, value, byte_limit=MAX_SNAPSHOT_BYTES)
+    return value
+
+
+def atomic_json(path, value, byte_limit=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix='.usage-', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(value, f, ensure_ascii=False, separators=(',', ':'))
+            json.dump(value, f, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            if byte_limit is not None and f.tell() > byte_limit:
+                raise ValueError('Usage snapshot exceeds size limit')
         os.replace(temp, path)
     finally:
         if os.path.exists(temp):
@@ -79,7 +161,11 @@ def export_cc(db_path, sql_path, device_id, label):
         c.row_factory = sqlite3.Row
         c.execute('PRAGMA query_only=ON')
         c.execute('BEGIN')
-        rows = [dict(r) for r in c.execute(Path(sql_path).read_text(encoding='utf-8'))]
+        rows = []
+        for row in c.execute(Path(sql_path).read_text(encoding='utf-8')):
+            if len(rows) >= MAX_RECORDS:
+                raise ValueError('Too many history buckets')
+            rows.append(dict(row))
         result = snapshot('cc-switch:'+device_id, label, 'device', rows)
         if any(r['tool']=='agy' for r in rows):
             try:
@@ -165,9 +251,7 @@ def main():
         data = cursor_csv(args.cursor_csv, args.account_id)
     else:
         data = export_cc(args.db, args.sql, args.device_id, args.label)
-    if args.output.exists():
-        data = merge_snapshot(json.loads(args.output.read_text(encoding='utf-8')), data)
-    atomic_json(args.output, data)
+    data = save_snapshot(args.output, data)
     print(json.dumps(dict(source=data['sourceID'], buckets=len(data['records']),
         tokens=sum(r['totalTokens'] for r in data['records']),
         missing=sum(r['missingTokenRows'] for r in data['records']))))

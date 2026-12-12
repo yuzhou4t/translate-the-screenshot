@@ -106,6 +106,17 @@ class AntigravitySpeedTests(unittest.TestCase):
         with patch('antigravity_speed.MAX_ROWS',0),self.assertRaises(ValueError):self.run_enrich()
         self.assertEqual(before,self.snapshot)
 
+    def test_step_metadata_budget_is_checked_even_when_no_generation_matches(self):
+        self.database()
+        with sqlite3.connect(self.path) as c:
+            c.execute('DELETE FROM gen_metadata')
+        c.close()
+        with patch('antigravity_speed.MAX_BYTES', 1), self.assertRaises(ValueError):
+            self.run_enrich()
+        self.known.clear()
+        with patch('antigravity_speed.MAX_BYTES', 1):
+            self.assertNotIn('speedTimingSource', self.run_enrich())
+
     def test_failed_native_read_keeps_previous_speed_during_merge(self):
         self.database();self.run_enrich()
         new=copy.deepcopy(self.snapshot)

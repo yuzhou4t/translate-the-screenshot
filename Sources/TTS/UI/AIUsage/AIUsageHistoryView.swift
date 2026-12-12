@@ -95,7 +95,7 @@ struct AIUsageHistoryView: View {
     private var detailRecords: [AIUsageHistoryRecord] { records.filter { selectedDay == nil || $0.day == selectedDay } }
     private var toolOptions: [(id: String, name: String)] {
         Dictionary(grouping: sourceRecords, by: \.tool).map { key, rows in
-            (id: key, name: rows.first?.toolName ?? key, total: rows.reduce(Int64(0)) { $0 + $1.totalTokens })
+            (id: key, name: AIUsageHistoryRecord.displayName(for: key), total: rows.reduce(Int64(0)) { $0 + $1.totalTokens })
         }.sorted { $0.total > $1.total }.map { (id: $0.id, name: $0.name) }
     }
     private var detailRows: [HistoryDetailRow] {
@@ -111,7 +111,7 @@ struct AIUsageHistoryView: View {
             detailTab == "models" ? r.model : detailTab == "months" ? String(r.day.prefix(7)) : r.tool
         }
         let rows = grouped.map { key, items in
-            HistoryDetailRow(id: key, name: detailTab == "tools" ? (items.first?.toolName ?? key) : key,
+            HistoryDetailRow(id: key, name: detailTab == "tools" ? (AIUsageHistoryRecord.displayName(for: key)) : key,
                 tool: detailTab == "tools" ? key : nil, summary: HistorySummary(items))
         }
         return rows.sorted { detailTab == "months" ? $0.name > $1.name : $0.summary.tokens > $1.summary.tokens }
@@ -616,7 +616,7 @@ private struct HistoryDayTooltip: View {
         return AIUsageHistoryView.money(value)
     }
     private var topTools: [(name: String, tokens: Int64)] {
-        Dictionary(grouping: records, by: \.toolName).map { name, rows in
+        Dictionary(grouping: records, by: { AIUsageHistoryRecord.displayName(for: $0.tool) }).map { name, rows in
             (name: name, tokens: rows.reduce(Int64(0)) { $0 + $1.totalTokens })
         }.sorted { $0.tokens > $1.tokens }
     }

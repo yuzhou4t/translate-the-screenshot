@@ -5,8 +5,9 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from usage_history import atomic_json, cursor_csv, export_cc, is_due, merge_snapshot
+from usage_history import atomic_json, cursor_csv, export_cc, is_due, merge_snapshot, save_snapshot
 
 SQL = Path(__file__).resolve().parent.parent/'App/Resources/cc-switch-usage.sql'
 
@@ -124,6 +125,17 @@ class UsageHistoryTests(unittest.TestCase):
         self.assertEqual(rows['free']['costUSD'],0)
         self.assertEqual(rows['paid']['costUSD'],0.35)
 
+    def test_missing_prices_are_not_counted_as_free(self):
+        self.insert()
+        self.c.execute("UPDATE proxy_request_logs SET total_cost_usd=NULL")
+        self.c.commit()
+        row, = self.export()['records']
+        self.assertIsNone(row['costUSD'])
+        self.assertEqual(row['missingCostRows'], 1)
+        self.insert('priced')
+        row, = self.export()['records']
+        self.assertEqual((row['costUSD'], row['missingCostRows']), (0.25, 1))
+
     def test_measured_speed_excludes_waiting_and_tiny_generations(self):
         self.insert('valid',source='proxy')
         self.insert('too-short',source='proxy')
@@ -134,7 +146,46 @@ class UsageHistoryTests(unittest.TestCase):
         self.c.commit()
         r=self.export()['records'][0]
         self.assertEqual((r['speedOutputTokens'],r['speedGenerationMs'],r['speedSamples']),(200,1000,1))
-        self.assertEqual(r['estimatedSpeedSamples'],0)
+        self.assertEqual((r['estimatedSpeedOutputTokens'], r['estimatedSpeedDurationMs'], r['estimatedSpeedSamples']),
+                         (200, 1500, 1))
+
+    def test_dedup_keeps_total_latency_and_shanghai_day(self):
+        self.insert('proxy', source='proxy')
+        self.insert('session')
+        self.c.execute('UPDATE proxy_request_logs SET created_at=1790877600, output_tokens=300, '
+                       'latency_ms=3000, first_token_ms=1000')
+        self.c.commit()
+        row, = self.export()['records']
+        self.assertEqual((row['day'], row['requests']), ('2026-10-02', 1))
+        self.assertEqual((row['estimatedSpeedOutputTokens'], row['estimatedSpeedDurationMs']), (300, 3000))
+        self.assertEqual((row['speedOutputTokens'], row['speedGenerationMs']), (300, 2000))
+
+    def test_invalid_or_older_update_never_replaces_snapshot(self):
+        self.insert()
+        path = Path(self.temp.name)/'snapshot.json'
+        original = self.export()
+        save_snapshot(path, original)
+        before = path.read_bytes()
+        row = original['records'][0]
+        for change in [dict(capturedAt='2024-01-02T01:02:03Z'), dict(records=[row, row]),
+                       dict(records=[dict(row, day='2026-02-30')]), dict(records=[dict(row, speedSamples=1)]),
+                       dict(records=[dict(row, requests=-1)]), dict(records=[dict(row, costUSD=float('nan'))]),
+                       dict(records=[dict(row, missingTokenRows=2)]), dict(records=[dict(row, totalTokens=True)])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                save_snapshot(path, dict(original, **change))
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_merged_snapshot_size_is_checked_before_replace(self):
+        self.insert()
+        path = Path(self.temp.name)/'snapshot.json'
+        original = self.export()
+        save_snapshot(path, original)
+        before = path.read_bytes()
+        incoming = dict(original, records=[dict(original['records'][0], day='2026-11-21')])
+        with patch('usage_history.MAX_SNAPSHOT_BYTES', len(before) + 5), self.assertRaises(ValueError):
+            save_snapshot(path, incoming)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(path.parent.glob('.usage-*.tmp')), [])
 
     def test_session_timing_is_estimated_even_with_a_first_token(self):
         self.insert()
