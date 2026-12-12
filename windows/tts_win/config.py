@@ -189,6 +189,9 @@ def defaults():
         "keys": {a: hotkey for a, (_, hotkey) in ACTIONS.items()},
         "upload": False,
         "monitors": [],
+        "order": list(QUOTAS),
+        "quick": list(ACTIONS),
+        "quickOrder": list(ACTIONS),
         "refresh": 10,
         "minimaxRegion": "cn",
         "reuseDeepSeek": False,
@@ -222,6 +225,14 @@ class Settings:
                 ):
                     if self.data[key] not in choices:
                         self.data[key] = defaults()[key]
+                for visible, ordered, options in (
+                    ("monitors", "order", QUOTAS),
+                    ("quick", "quickOrder", ACTIONS),
+                ):
+                    self.data[ordered] = list(
+                        dict.fromkeys([k for k in self.data[ordered] if k in options] + list(options))
+                    )
+                    self.data[visible] = [k for k in self.data[ordered] if k in self.data[visible]]
                 for name in self.data["profiles"]:
                     self.profile(name).validate(name)
             except (KeyError, TypeError, AttributeError, ValueError, UserError):

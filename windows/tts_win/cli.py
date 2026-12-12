@@ -155,7 +155,9 @@ def codex_session(timeout=20, token=None, home=None, translation=False):
 
 
 def codex_translate(system, text, model, timeout, token):
-    with codex_session(timeout, token, translation=True) as cli:
+    from .accounts import SESSION_LOCK
+
+    with SESSION_LOCK, codex_session(timeout, token, translation=True) as cli:
         cli.init_codex()
         start = cli.call(
             "thread/start",

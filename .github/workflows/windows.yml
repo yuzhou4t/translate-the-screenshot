@@ -28,6 +28,8 @@ jobs:
           cache-dependency-path: windows/requirements.txt
       - name: Install binary dependencies
         run: "python -m pip install --only-binary=:all: -r windows/requirements.txt"
+      - name: Build the isolated WebView2 account connector
+        run: ./windows/build_dashboard.ps1
       - name: Test shared importers
         run: python -m unittest discover -s scripts -v
       - name: Test Windows client
