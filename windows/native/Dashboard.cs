@@ -20,7 +20,9 @@ sealed class Dashboard : Form {
     [STAThread]
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "verify") {
-            return String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0;
+            try {
+                return String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 4 : 0;
+            } catch (WebView2RuntimeNotFoundException) { return 4; }
         }
         if (args.Length != 2 || (args[0] != "cursor" && args[0] != "grokBot") ||
             (args[1] != "connect" && args[1] != "refresh" && args[1] != "disconnect")) return 2;

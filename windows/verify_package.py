@@ -8,6 +8,7 @@ import tempfile
 import zipfile
 
 from package import BUNDLE, ZIP_NAME, BUILD
+from verify_desktop import verify_desktop
 
 
 def run():
@@ -62,6 +63,16 @@ def run():
             raise RuntimeError("Missing verification screenshots")
         if (Path(env["LOCALAPPDATA"]) / "TTS").exists():
             raise RuntimeError("Verification unexpectedly used a persistent user profile")
+        helper = dest / "runtime/dashboard/TTS-Dashboard.exe"
+        result = subprocess.run([str(helper), "verify"], cwd=work, env=env, timeout=15)
+        if result.returncode not in (0, 4):
+            raise RuntimeError("The packaged WebView2 helper did not load")
+        print(
+            "WebView2 Runtime detected."
+            if not result.returncode
+            else "Optional WebView2 Runtime unavailable."
+        )
+        verify_desktop(dest, env)
         print(
             f"Portable TTS.exe passed a clean profile, private runtime, Unicode path and {len(screens)} GUI checks."
         )
