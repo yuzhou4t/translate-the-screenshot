@@ -1,5 +1,3 @@
-import AppKit
-import CryptoKit
 import Foundation
 import SQLite3
 
@@ -134,8 +132,10 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
     var records: [AIUsageHistoryRecord]
     var timingWarning: String? = nil
 
+    static let maxBytes = 32 * 1024 * 1024
+
     static func decode(_ data: Data) throws -> Self {
-        guard data.count <= 32 * 1024 * 1024 else { throw HistoryError.message("统计文件超过 32 MB。") }
+        guard data.count <= maxBytes else { throw HistoryError.message("统计文件超过 32 MB。") }
         let value = try JSONDecoder().decode(Self.self, from: data)
         try value.validate()
         return value
@@ -244,176 +244,5 @@ enum CCSwitchHistoryReader {
 
     static var sqlURL: URL? {
         Bundle.main.url(forResource: "cc-switch-usage", withExtension: "sql")
-    }
-}
-
-@MainActor
-final class AIUsageHistoryStore: ObservableObject {
-    @Published private(set) var snapshots: [AIUsageHistorySnapshot] = []
-    @Published private(set) var isImporting = false
-    @Published var message: String?
-    @Published private(set) var scheduleDescription = "尚未配置自动导入"
-    @Published private(set) var syncWarnings: [String] = []
-    let directory: URL
-
-    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/TTS/UsageHistory")) {
-        self.directory = directory
-        reload()
-    }
-
-    var total: Int64 { snapshots.flatMap(\.records).reduce(0) { $0 + $1.totalTokens } }
-
-    func reload() {
-        scheduleDescription = "尚未配置自动导入"
-        syncWarnings = []
-        if let data = try? Data(contentsOf: directory.appendingPathComponent("sync-status.state")),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           object["enabled"] as? Bool == true {
-            scheduleDescription = (object["schedule"] as? String ?? "每月 15 日") + " · 错过后补跑"
-            let sources = object["sources"] as? [String: [String: Any]] ?? [:]
-            syncWarnings = sources.values.compactMap { $0["status"] as? String == "error" ? $0["message"] as? String : nil }.sorted()
-        }
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory,
-            includingPropertiesForKeys: [.fileSizeKey]) else { return }
-        var newest: [String: AIUsageHistorySnapshot] = [:]
-        for file in files.filter({ $0.pathExtension == "json" }).prefix(32) {
-            do {
-                guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1024 * 1024 else { continue }
-                let snapshot = try AIUsageHistorySnapshot.decode(Data(contentsOf: file))
-                if let old = newest[snapshot.sourceID], historyDate(old.capturedAt)! >= historyDate(snapshot.capturedAt)! { continue }
-                newest[snapshot.sourceID] = snapshot
-            } catch { message = "有统计文件无法读取，其他来源仍可查看。" }
-        }
-        snapshots = newest.values.sorted { $0.label < $1.label }
-        syncWarnings += snapshots.compactMap(\.timingWarning)
-    }
-
-    func save(_ incoming: AIUsageHistorySnapshot) throws {
-        var snapshot = incoming
-        if let old = snapshots.first(where: { $0.sourceID == snapshot.sourceID }) {
-            if snapshot.timingWarning != nil {
-                let prior = Dictionary(uniqueKeysWithValues: old.records.map { ($0.bucket, $0) })
-                for i in snapshot.records.indices {
-                    let r = snapshot.records[i]
-                    guard let p = prior[r.bucket], p.speedTimingSource == "antigravity-native",
-                          max(p.speedSamples ?? 0,p.estimatedSpeedSamples ?? 0) <= r.requests,
-                          max(p.speedOutputTokens ?? 0,p.estimatedSpeedOutputTokens ?? 0) <= r.outputTokens else { continue }
-                    snapshot.records[i].speedOutputTokens = p.speedOutputTokens
-                    snapshot.records[i].speedGenerationMs = p.speedGenerationMs
-                    snapshot.records[i].speedSamples = p.speedSamples
-                    snapshot.records[i].estimatedSpeedOutputTokens = p.estimatedSpeedOutputTokens
-                    snapshot.records[i].estimatedSpeedDurationMs = p.estimatedSpeedDurationMs
-                    snapshot.records[i].estimatedSpeedSamples = p.estimatedSpeedSamples
-                    snapshot.records[i].speedTimingSource = p.speedTimingSource
-                }
-            }
-            if let first = snapshot.records.map(\.day).min(), let last = snapshot.records.map(\.day).max() {
-                snapshot.records += old.records.filter { $0.day < first || $0.day > last }
-            } else {
-                snapshot.records = old.records
-            }
-        }
-        let data = try JSONEncoder().encode(snapshot)
-        _ = try AIUsageHistorySnapshot.decode(data)
-        if let old = snapshots.first(where: { $0.sourceID == snapshot.sourceID }),
-           historyDate(old.capturedAt)! > historyDate(snapshot.capturedAt)! {
-            throw HistoryError.message("该文件早于已导入的记录，已保留较新的数据。")
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let name = SHA256.hash(data: Data(snapshot.sourceID.utf8)).map { String(format: "%02x", $0) }.joined()
-        try data.write(to: directory.appendingPathComponent(name+".json"), options: .atomic)
-        reload()
-    }
-
-    func importLocal() async {
-        guard !isImporting else { return }
-        isImporting = true
-        defer { isImporting = false }
-        guard let sqlURL = CCSwitchHistoryReader.sqlURL else { message = "缺少 CC Switch 导入组件，请重新安装 TTS。"; return }
-        let database = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cc-switch/cc-switch.db")
-        do {
-            let identity = directory.appendingPathComponent("device-id.txt")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let deviceID: String
-            if let existing = try? String(contentsOf: identity, encoding: .utf8), !existing.isEmpty {
-                deviceID = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-            } else {
-                deviceID = UUID().uuidString.lowercased()
-                try deviceID.write(to: identity, atomically: true, encoding: .utf8)
-            }
-            let sourceID = "cc-switch:" + deviceID
-            let config = (try? Data(contentsOf: syncConfigurationURL))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let python = config?["python"] as? String
-            let script = syncConfigurationURL.deletingLastPathComponent().appendingPathComponent("usage_history.py")
-            let snapshot = try await Task.detached(priority: .utility) {
-                if let python {
-                    let output = FileManager.default.temporaryDirectory.appendingPathComponent("tts-local-usage-\(UUID().uuidString).json")
-                    defer { try? FileManager.default.removeItem(at: output) }
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: python)
-                    process.arguments = [script.path,"--db",database.path,"--sql",sqlURL.path,"--device-id",deviceID,"--label","Mac","--output",output.path]
-                    process.standardOutput = FileHandle.nullDevice
-                    process.standardError = FileHandle.nullDevice
-                    try process.run(); process.waitUntilExit()
-                    guard process.terminationStatus == 0 else { throw HistoryError.message("本机导入未完成，已有统计已保留。") }
-                    guard (try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1024 * 1024 else {
-                        throw HistoryError.message("统计文件超过支持范围。")
-                    }
-                    return try AIUsageHistorySnapshot.decode(Data(contentsOf: output))
-                }
-                var value = try CCSwitchHistoryReader.read(database: database, sqlURL: sqlURL, sourceID: sourceID, label: "Mac")
-                if value.records.contains(where: { $0.tool == "agy" }) {
-                    value.timingWarning = "Antigravity 原生速度需要本机导入组件；此轮未新增原生速度样本，已有统计会保留。"
-                }
-                return value
-            }.value
-            try save(snapshot)
-            message = "Mac 用量已导入。重复导入会更新同一来源，不会累加两次。"
-        } catch { message = error.localizedDescription }
-    }
-
-    var syncConfigurationURL: URL { directory.deletingLastPathComponent().appendingPathComponent("UsageSync/config.json") }
-    var canSync: Bool { FileManager.default.fileExists(atPath: syncConfigurationURL.path) }
-
-    func syncAll() async {
-        guard !isImporting else { return }
-        isImporting = true
-        message = "正在同步 Mac、Windows 与 Cursor，可能需要一两分钟。"
-        defer { isImporting = false }
-        do {
-            let configURL = syncConfigurationURL
-            let config = try JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any]
-            guard let python = config?["python"] as? String else { throw HistoryError.message("请先配置自动导入。") }
-            let script = configURL.deletingLastPathComponent().appendingPathComponent("usage_history_sync.py")
-            let status = try await Task.detached(priority: .utility) {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: python)
-                process.arguments = [script.path, "--config", configURL.path, "--force"]
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                try process.run()
-                process.waitUntilExit()
-                return process.terminationStatus
-            }.value
-            reload()
-            message = status == 0 ? "同步完成。" : "部分来源未能更新，请查看下方提示；已有统计仍可查看。"
-        } catch { message = error.localizedDescription }
-    }
-
-    func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        panel.message = "选择 Windows 或 Cursor 用量导出的 JSON 统计文件。"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1024 * 1024 else {
-                throw HistoryError.message("统计文件超过 32 MB。")
-            }
-            try save(AIUsageHistorySnapshot.decode(Data(contentsOf: url)))
-            message = "已导入统计文件。"
-        } catch { message = error.localizedDescription }
     }
 }

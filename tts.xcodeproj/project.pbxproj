@@ -10,6 +10,9 @@
 		D37000000000000000000003 /* cc-switch-usage.sql in Resources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000003 /* cc-switch-usage.sql */; };
 		D37000000000000000000002 /* AIUsageHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000002 /* AIUsageHistoryView.swift */; };
 		D37000000000000000000001 /* AIUsageHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000001 /* AIUsageHistory.swift */; };
+		D37000000000000000000004 /* AIUsageHistoryReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000004 /* AIUsageHistoryReport.swift */; };
+		D37000000000000000000005 /* AIUsageHistoryArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000005 /* AIUsageHistoryArchive.swift */; };
+		D37000000000000000000006 /* AIUsageHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000006 /* AIUsageHistoryStore.swift */; };
 		D36000000000000000000002 /* DesktopAIUsageProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000002 /* DesktopAIUsageProvider.swift */; };
 		D36000000000000000000001 /* DesktopAIUsageCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000001 /* DesktopAIUsageCredentials.swift */; };
 		200000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000001 /* AppDelegate.swift */; };
@@ -131,6 +134,9 @@
 		D38000000000000000000003 /* cc-switch-usage.sql */ = {isa = PBXFileReference; lastKnownFileType = text; path = App/Resources/cc-switch-usage.sql; sourceTree = SOURCE_ROOT; };
 		D38000000000000000000002 /* AIUsageHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/AIUsage/AIUsageHistoryView.swift; sourceTree = "<group>"; };
 		D38000000000000000000001 /* AIUsageHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistory.swift; sourceTree = "<group>"; };
+		D38000000000000000000004 /* AIUsageHistoryReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistoryReport.swift; sourceTree = "<group>"; };
+		D38000000000000000000005 /* AIUsageHistoryArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistoryArchive.swift; sourceTree = "<group>"; };
+		D38000000000000000000006 /* AIUsageHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistoryStore.swift; sourceTree = "<group>"; };
 		D35000000000000000000002 /* DesktopAIUsageProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/DesktopAIUsageProvider.swift; sourceTree = "<group>"; };
 		D35000000000000000000001 /* DesktopAIUsageCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/DesktopAIUsageCredentials.swift; sourceTree = "<group>"; };
 		100000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppDelegate.swift; sourceTree = "<group>"; };
@@ -313,6 +319,9 @@
 				10000000000000000000005E /* ScreenRecordingSelection.swift */,
 				100000000000000000000046 /* AIUsageModels.swift */,
 				D38000000000000000000001 /* AIUsageHistory.swift */,
+				D38000000000000000000004 /* AIUsageHistoryReport.swift */,
+				D38000000000000000000005 /* AIUsageHistoryArchive.swift */,
+				D38000000000000000000006 /* AIUsageHistoryStore.swift */,
 				D35000000000000000000002 /* DesktopAIUsageProvider.swift */,
 				D35000000000000000000001 /* DesktopAIUsageCredentials.swift */,
 				100000000000000000000047 /* AIUsageSettingsStore.swift */,
@@ -504,6 +513,9 @@
 				200000000000000000000046 /* AIUsageModels.swift in Sources */,
 				D37000000000000000000002 /* AIUsageHistoryView.swift in Sources */,
 				D37000000000000000000001 /* AIUsageHistory.swift in Sources */,
+				D37000000000000000000004 /* AIUsageHistoryReport.swift in Sources */,
+				D37000000000000000000005 /* AIUsageHistoryArchive.swift in Sources */,
+				D37000000000000000000006 /* AIUsageHistoryStore.swift in Sources */,
 				D36000000000000000000002 /* DesktopAIUsageProvider.swift in Sources */,
 				D36000000000000000000001 /* DesktopAIUsageCredentials.swift in Sources */,
 				200000000000000000000047 /* AIUsageSettingsStore.swift in Sources */,

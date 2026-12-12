@@ -16,7 +16,7 @@ final class AppServices {
     )
     let volcengineImageTranslationPolicyStore = VolcengineImageTranslationPolicyStore()
     let aiUsageSettingsStore = AIUsageSettingsStore()
-    let aiUsageHistoryWindowController = AIUsageHistoryWindowController()
+    lazy var aiUsageHistoryWindowController = AIUsageHistoryWindowController()
     let screenshotOverlayRenderer = ScreenshotTranslationOverlayRenderer()
     lazy var screenRecordingController: ScreenRecordingController = {
         let controller = ScreenRecordingController(

@@ -14,17 +14,20 @@ struct AIUsageHistoryTests {
                 totalTokens: tokens, missingTokenRows: 0)])
     }
 
-    @Test @MainActor func repeatedSnapshotReplacesAndOlderImportCannotRegress() throws {
+    @Test @MainActor func repeatedSnapshotReplacesAndOlderImportCannotRegress() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AIUsageHistoryStore(directory: directory)
-        try store.save(snapshot())
-        try store.save(snapshot())
-        #expect(store.total == 120)
-        try store.save(snapshot(tokens: 150, time: "2026-10-29T13:00:00Z"))
-        #expect(store.total == 150)
-        #expect(throws: HistoryError.self) { try store.save(snapshot()) }
-        #expect(AIUsageHistoryStore(directory: directory).total == 150)
+        try await store.save(snapshot())
+        try await store.save(snapshot())
+        #expect(store.report.summary.tokens == 120)
+        try await store.save(snapshot(tokens: 150, time: "2026-10-29T13:00:00Z"))
+        #expect(store.report.summary.tokens == 150)
+        await #expect(throws: HistoryError.self) { try await store.save(snapshot()) }
+        let reopened = AIUsageHistoryStore(directory: directory)
+        #expect(reopened.snapshots.isEmpty)
+        await reopened.reload()
+        #expect(reopened.report.summary.tokens == 150)
     }
 
     @Test func invalidCountersAndDuplicateBucketsAreRejected() throws {
@@ -37,9 +40,10 @@ struct AIUsageHistoryTests {
         #expect(throws: HistoryError.self) { try AIUsageHistorySnapshot.decode(JSONEncoder().encode(value)) }
     }
 
-    @Test @MainActor func actualHistoryViewWhenRequested() throws {
+    @Test @MainActor func actualHistoryViewWhenRequested() async throws {
         guard let output = ProcessInfo.processInfo.environment["TTS_USAGE_HISTORY_RENDER_PATH"] else { return }
         let store = AIUsageHistoryStore()
+        await store.reload()
         #expect(!store.snapshots.isEmpty)
         let view = NSHostingView(rootView: AIUsageHistoryView(store: store))
         view.frame = NSRect(x: 0,y: 0,width: 860,height: 700)
@@ -138,7 +142,7 @@ struct AIUsageHistoryTests {
         #expect(generationOnly.explanation.contains("纯文本流式速度 100.0"))
     }
 
-    @Test @MainActor func failedNativeRefreshPreservesPreviouslyMeasuredSamples() throws {
+    @Test @MainActor func failedNativeRefreshPreservesPreviouslyMeasuredSamples() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AIUsageHistoryStore(directory: directory)
@@ -146,13 +150,13 @@ struct AIUsageHistoryTests {
         old.records[0].tool = "agy"; old.records[0].outputTokens = 1200
         old.records[0].speedOutputTokens = 200; old.records[0].speedGenerationMs = 2000
         old.records[0].speedSamples = 1; old.records[0].speedTimingSource = "antigravity-native"
-        try store.save(old)
+        try await store.save(old)
         var update = snapshot(tokens: 1300, time: "2026-10-29T13:00:00Z")
         update.records[0].tool = "agy"; update.records[0].outputTokens = 1200
         update.timingWarning = "Native timing unavailable"
-        try store.save(update)
+        try await store.save(update)
         #expect(AIUsageHistorySpeed(store.snapshots.flatMap(\.records)).nativeTextRate == 100)
-        #expect(store.total == 1300)
+        #expect(store.report.summary.tokens == 1300)
     }
 }
 #endif
