@@ -1,6 +1,10 @@
 # TTS 安装与首次使用
 
-## 下载
+## Windows
+
+[下载 Windows x64 便携 ZIP](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-windows.1/TTS-0.3.0-Windows-x64.zip)，将整个文件夹解压到本机，再双击 `TTS.exe`。按 `Ctrl+Alt+A` 试译，或按 `Ctrl+Alt+O` 只在本机识别。适用系统、校验、账号与离线包配置见 [Windows 专页](WINDOWS.md)。
+
+## macOS 下载
 
 [下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.dmg) · [备用 ZIP](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.zip) · [发布说明与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2)
 
@@ -8,7 +12,7 @@
 
 - 要求 macOS 15 或更新版本。
 - 通用包包含 Apple 芯片（arm64）和 Intel（x86_64）程序，无需安装 Swift、Xcode 或自行编译。
-- Windows、Linux 和 macOS 14 及更早版本暂不支持。
+- macOS 14 及更早版本和 Linux 暂不支持。以下步骤适用于 Mac。
 
 如需核对下载完整性，可在“终端”输入 `shasum -a 256 `，留一个空格后将安装包拖进终端，回车。与同一发布页 `SHA256SUMS.txt` 中该文件名对应的值核对。校验值不符请停止安装。
 

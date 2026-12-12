@@ -5,7 +5,7 @@ rem For an editable checkout, see the source instructions in docs\WINDOWS.md.
 set "TTS_SOURCE_DIR=%~dp0"
 set "TTS_RELEASE=v0.3.0-windows.1"
 set "TTS_ZIP=TTS-0.3.0-Windows-x64.zip"
-set "TTS_SHA256=b92fc261856fc5acf52a9cbacf5978a3b1e00ea60dced3c9e12e0508db8a9c6f"
+set "TTS_SHA256=04dae2b4f761ec8a797411abe2b5b3cb3f0a85e307e85023861bae7d9fec9193"
 set "TTS_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%TTS_PS%" goto :missing
 "%TTS_PS%" -NoLogo -NoProfile -NonInteractive -Command ^
