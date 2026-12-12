@@ -102,6 +102,10 @@ class Accounts:
         entries[identity.key] = identity
         atomic_json(self.registry, [asdict(i) for i in entries.values()])
 
+    def current(self):
+        with SESSION_LOCK:
+            return self.verify(self.home)
+
     def remember(self):
         with SESSION_LOCK, exclusive(self.folder / "switch.lock"):
             identity = self.verify(self.home)

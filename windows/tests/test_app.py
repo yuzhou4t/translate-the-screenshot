@@ -117,6 +117,43 @@ class FullClient(unittest.TestCase):
             w.delete_secret()
         self.assertFalse(self.ctx.vault.has("openai"))
 
+    def test_tool_discovery_requires_save_and_does_not_fetch(self):
+        w = self.ctx.settings_window("订阅监控")
+        with (
+            patch("tts_win.settings_panel.cli.detected", return_value={"codex", "cursor"}),
+            patch("tts_win.quota.fetch") as fetch,
+        ):
+            w.detect_monitors()
+            wait_for(lambda: w.monitor_order.item(0).checkState() == Qt.Checked)
+            self.assertEqual(w.monitor_order.item(3).checkState(), Qt.Checked)
+            self.assertFalse(self.ctx.settings["monitors"])
+            fetch.assert_not_called()
+
+    def test_verify_and_reopen_only_after_a_successful_switch(self):
+        from tts_win.accounts import Identity
+
+        target = Identity("test", "sample@example.com")
+        self.ctx.accounts.list = Mock(return_value={target.key: target})
+        self.ctx.accounts.current = Mock(return_value=target)
+        self.ctx.accounts.switch = Mock(side_effect=[UserError("declined"), target])
+        w = self.ctx.settings_window("Codex 账号")
+        with (
+            patch("tts_win.settings_panel.question", return_value=True),
+            patch("tts_win.settings_panel.cli.open_codex") as launch,
+        ):
+            w.account_job("current")
+            wait_for(lambda: not self.ctx.quota.switching)
+            self.assertIn(target.email, w.current_account.text())
+            w.reopen.setChecked(True)
+            w.account_list.setCurrentRow(0)
+            w.account_job("switch")
+            wait_for(lambda: not self.ctx.quota.switching)
+            launch.assert_not_called()
+            w.account_list.setCurrentRow(0)
+            w.account_job("switch")
+            wait_for(lambda: not self.ctx.quota.switching)
+            launch.assert_called_once()
+
     def test_profile_write_error_rolls_back_secret(self):
         s, v = self.ctx.settings, self.ctx.vault
         v.save("openai", "original")

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import offline
+from . import cli, offline
 from .config import ACTIONS, DIRECTIONS, MODES, QUOTAS, SERVICES, Profile, UserError, defaults, error_text
 from .desktop import verify_keys
 from .quota import dashboard
@@ -490,7 +490,13 @@ class SettingsPanel(Window):
         area.addWidget(self.monitor_order)
         self.interval = spin(2, 1440, self.s["refresh"], "分钟")
         area.addLayout(
-            row(label("刷新间隔"), self.interval, None, button("保存监控列表", self.save_monitors, "primary"))
+            row(
+                label("刷新间隔"),
+                self.interval,
+                None,
+                button("检测本机工具", self.detect_monitors, "link"),
+                button("保存监控列表", self.save_monitors, "primary"),
+            )
         )
         credentials = card(page, "监控凭据")
         self.monitor = combo({k: QUOTAS[k] for k in MONITOR_KEYS})
@@ -517,6 +523,20 @@ class SettingsPanel(Window):
         self.last_monitor = ""
         self.monitor.currentIndexChanged.connect(self.monitor_selected)
         self.monitor_selected()
+
+    def detect_monitors(self):
+        def fill(found):
+            for i in range(self.monitor_order.count()):
+                item = self.monitor_order.item(i)
+                if item.data(Qt.UserRole) in found:
+                    item.setCheckState(Qt.Checked)
+            self.notify(
+                "已勾选检测到的工具，保存监控列表后生效。"
+                if found
+                else "未检测到兼容的本机工具或已保存的监控密钥。"
+            )
+
+        self.ctx.jobs.start(self, "detect", lambda t: cli.detected(self.vault), fill, self.notify)
 
     def save_monitors(self):
         with self.operation():
@@ -605,9 +625,19 @@ class SettingsPanel(Window):
                 True,
             )
         )
+        self.current_account = label("尚未核对当前账号", "muted", True)
+        area.addLayout(
+            row(
+                self.current_account,
+                None,
+                button("核对当前账号", lambda: self.account_job("current"), "link"),
+            )
+        )
         self.account_list = QListWidget()
         self.account_list.setMinimumHeight(160)
         area.addWidget(self.account_list)
+        self.reopen = QCheckBox("成功切换后从 Windows 开始菜单重新打开 Codex")
+        area.addWidget(self.reopen)
         area.addLayout(
             row(
                 button("登记当前账号", lambda: self.account_job("remember")),
@@ -652,6 +682,7 @@ class SettingsPanel(Window):
             if not question(self, item.text(), message):
                 return
             params = (item.data(Qt.UserRole),)
+        reopen = self.reopen.isChecked() and action == "switch"
         self.ctx.quota.switching = True
         if action == "switch":
             self.ctx.quota.invalidate("codex")
@@ -665,17 +696,30 @@ class SettingsPanel(Window):
                 self.ctx.quota.refresh("codex")
             self.notify(message)
 
-        self.ctx.jobs.start(
-            self,
-            "account",
-            lambda t: task(*params),
-            lambda i: finish(
-                "已移除本机副本。"
-                if i is None
-                else ("切换成功，请重新打开 Codex · " if action == "switch" else "已登记 · ") + i.label
-            ),
-            finish,
-        )
+        def completed(identity):
+            if action == "remove":
+                finish("已移除本机副本。")
+                return
+            if action in ("current", "remember", "switch"):
+                self.current_account.setText("当前账号 · " + identity.label)
+            message = {
+                "current": "账号已核对",
+                "switch": "切换成功",
+                "register": "已登记",
+                "remember": "已登记",
+            }[action]
+            if reopen:
+                self.ctx.jobs.start(
+                    self,
+                    "reopen",
+                    lambda t: cli.open_codex(),
+                    lambda _: finish("切换成功，已请求打开 Codex。"),
+                    lambda reason: finish("账号已切换。" + reason),
+                )
+            else:
+                finish(message + " · " + identity.label)
+
+        self.ctx.jobs.start(self, "account", lambda t: task(*params), completed, finish)
 
     def packs(self, page):
         area = card(page, "离线语言包")
