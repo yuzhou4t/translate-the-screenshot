@@ -8,9 +8,8 @@ rapidocr-onnxruntime==1.4.4
 onnxruntime==1.23.2
 Pillow==11.3.0
 py3langid==0.3.0
-mss==10.1.0
 PyAudioWPatch==0.2.12.7 ; sys_platform == "win32"
-windows-capture==1.5.0 ; sys_platform == "win32"
+windows-capture==2.0.1 ; sys_platform == "win32"
 pywin32==311 ; sys_platform == "win32"
 winrt-runtime==3.2.1 ; sys_platform == "win32"
 winrt-Windows.Foundation==3.2.1 ; sys_platform == "win32"
@@ -19,3 +18,4 @@ winrt-Windows.Globalization==3.2.1 ; sys_platform == "win32"
 winrt-Windows.Graphics.Imaging==3.2.1 ; sys_platform == "win32"
 winrt-Windows.Media.Ocr==3.2.1 ; sys_platform == "win32"
 winrt-Windows.Storage.Streams==3.2.1 ; sys_platform == "win32"
+comtypes==1.5.0 ; sys_platform == "win32"
