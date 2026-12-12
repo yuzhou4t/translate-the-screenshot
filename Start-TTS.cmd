@@ -10,6 +10,8 @@ set "TTS_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%TTS_PS%" goto :missing
 "%TTS_PS%" -NoLogo -NoProfile -NonInteractive -Command ^
  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';" ^
+ "Import-Module ($PSHOME+'\Modules\Microsoft.PowerShell.Management') -ErrorAction Stop;" ^
+ "Import-Module ($PSHOME+'\Modules\Microsoft.PowerShell.Utility') -ErrorAction Stop;" ^
  "if (-not [Environment]::Is64BitOperatingSystem) { throw '64-bit Windows is required.' };" ^
  "$root=Join-Path $env:LOCALAPPDATA 'TTS\Releases';" ^
  "$cache=Join-Path $root ($env:TTS_RELEASE+'-'+$env:TTS_SHA256.Substring(0,12));" ^
@@ -27,7 +29,11 @@ if not exist "%TTS_PS%" goto :missing
  "   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 600;" ^
  "  };" ^
  "  Write-Host 'Verifying SHA-256...';" ^
- "  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $env:TTS_SHA256) { throw 'Invalid TTS archive. Nothing was installed.' };" ^
+ "  $hash=[Security.Cryptography.SHA256]::Create();" ^
+ "  try { $stream=[IO.File]::OpenRead($zip);" ^
+ "   try { $digest=[BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','') } finally { $stream.Dispose() }" ^
+ "  } finally { $hash.Dispose() };" ^
+ "  if ($digest -ne $env:TTS_SHA256) { throw 'Invalid TTS archive. Nothing was installed.' };" ^
  "  Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
  "  Write-Host 'Extracting TTS...';" ^
  "  [IO.Compression.ZipFile]::ExtractToDirectory($zip,$stage);" ^
