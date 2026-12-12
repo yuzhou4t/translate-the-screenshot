@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -117,6 +118,95 @@ class FullClient(unittest.TestCase):
             w.delete_secret()
         self.assertFalse(self.ctx.vault.has("openai"))
 
+    def test_provider_change_during_screen_ocr_never_sends_text_to_new_service(self):
+        from PySide6.QtCore import QRect
+        from tts_win.imaging import Document, Line
+
+        self.ctx.settings.update(primary="local")
+        panel = self.ctx.settings_window()
+        release = threading.Event()
+        started = threading.Event()
+        self.ctx.engine.translate = Mock(return_value=Result("unexpected", "mymemory"))
+
+        def recognize(*args):
+            started.set()
+            release.wait(3)
+            return Document((Line("Private text", QRect(1, 1, 20, 20)),))
+
+        with patch("tts_win.panels.recognize", side_effect=recognize):
+            w = self.ctx.received("translate", sample(), 0)
+            self.assertTrue(started.wait(1))
+            panel.primary.setCurrentIndex(panel.primary.findData("mymemory"))
+            panel.save_general()
+            release.set()
+            wait_for(lambda: bool(w.raw) and (w, "text") not in self.ctx.jobs.latest)
+        self.assertEqual(w.source.toPlainText(), "Private text")
+        self.ctx.engine.translate.assert_not_called()
+        self.assertIn("已变更", w.status.text())
+
+    def test_changing_endpoint_interrupts_work_before_backup_and_preserves_result(self):
+        panel = self.ctx.settings_window("翻译服务")
+        self.ctx.settings.update(primary="mymemory", backup="openai")
+        w = self.ctx.action("input")
+        w.source.setPlainText("A sample")
+        self.ctx.engine.send = Mock(
+            return_value={"responseStatus": 200, "responseData": {"translatedText": "旧版"}}
+        )
+        w.run()
+        wait_for(lambda: bool(w.versions))
+        release = threading.Event()
+        started = threading.Event()
+
+        def failing_request(address, **kwargs):
+            started.set()
+            release.wait(3)
+            raise UserError("simulated outage")
+
+        self.ctx.engine.send = Mock(side_effect=failing_request)
+        w.run()
+        self.assertTrue(started.wait(1))
+        panel.service.setCurrentIndex(panel.service.findData("openai"))
+        panel.address.setText("https://example.org/v1")
+        panel.secret.setText("mock")
+        panel.save_service()
+        release.set()
+        wait_for(lambda: w.go.text() == "翻译")
+        QTest.qWait(80)
+        self.assertEqual(self.ctx.engine.send.call_count, 1)
+        self.assertEqual(w.output.toPlainText(), "旧版")
+        self.assertIn("已变更", w.status.text())
+
+    def test_overlay_stays_local_on_route_change_and_stops_network_work(self):
+        from PySide6.QtCore import QRect
+        from tts_win.imaging import Document, Line
+
+        panel = self.ctx.settings_window()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        calls = []
+
+        def recognize(*args):
+            release.wait(3)
+            return Document((Line("Private text", QRect(5, 5, 230, 60)),))
+
+        def translate(*args, **kwargs):
+            calls.append(kwargs["local_only"])
+            return Result("本机翻译", "local")
+
+        self.ctx.engine.translate = translate
+        with patch("tts_win.panels.recognize", side_effect=recognize):
+            api = self.ctx.received("api", sample(), 0)
+            local = self.ctx.received("local", sample(), 0)
+            panel.save(theme="dark")
+            self.assertTrue(api.cancel.isEnabled() and local.cancel.isEnabled())
+            panel.save(primary="local")
+            self.assertFalse(api.cancel.isEnabled())
+            self.assertTrue(local.cancel.isEnabled())
+            release.set()
+            wait_for(lambda: not local.cancel.isEnabled())
+            self.assertIn("已变更", api.status.text())
+            self.assertEqual(calls, [True])
+
     def test_tool_discovery_requires_save_and_does_not_fetch(self):
         w = self.ctx.settings_window("订阅监控")
         with (
@@ -145,6 +235,13 @@ class FullClient(unittest.TestCase):
             wait_for(lambda: not self.ctx.quota.switching)
             self.assertIn(target.email, w.current_account.text())
             w.reopen.setChecked(True)
+            self.ctx.accounts.register = Mock(return_value=target)
+            w.account_list.setCurrentRow(0)
+            w.account_job("renew")
+            wait_for(lambda: not self.ctx.quota.switching)
+            self.ctx.accounts.register.assert_called_once_with(target.key)
+            launch.assert_not_called()
+            self.ctx.accounts.switch.assert_not_called()
             w.account_list.setCurrentRow(0)
             w.account_job("switch")
             wait_for(lambda: not self.ctx.quota.switching)

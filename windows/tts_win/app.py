@@ -183,6 +183,23 @@ class Context(QObject):
         w.show_at()
         return w
 
+    def changing_provider(self, name=None, *, change_default=False, revoke_upload=False):
+        """Never route pending text or screenshots to a newly configured destination."""
+        change_text = change_default or name in (self.settings["primary"], self.settings["backup"])
+        change_image = revoke_upload or name == "volcengine"
+        for window, label in tuple(self.jobs.latest):
+            if isinstance(window, TextPanel) and change_text:
+                if label == "ocr" and window.kind == "translate":
+                    # Local recognition can finish. Require a fresh click before upload.
+                    window.auto_paused = True
+                elif label == "text":
+                    window.stop()
+                    window.notify("翻译设置已变更，已停止。请核对后重新翻译。")
+            elif isinstance(window, ImagePanel) and label == "image":
+                if (window.mode == "api" and change_text) or (window.mode == "volc" and change_image):
+                    window.stop()
+                    window.notify("翻译设置或授权已变更，已停止。已提交的请求无法撤回。")
+
     def settings_changed(self):
         self.revision += 1
         apply_style(self.settings["theme"])

@@ -180,6 +180,10 @@ class SettingsPanel(Window):
             self.notify(error_text(exc))
 
     def save(self, message="设置已保存。", **changes):
+        self.ctx.changing_provider(
+            change_default=any(k in changes and self.s[k] != changes[k] for k in ("primary", "backup")),
+            revoke_upload=changes.get("upload") is False,
+        )
         self.s.update(**changes)
         self.ctx.settings_changed()
         self.notify(message)
@@ -376,6 +380,7 @@ class SettingsPanel(Window):
         with self.operation():
             name, p, key = self.checked()
             self.ctx.jobs.cancel(self, "test")
+            self.ctx.changing_provider(name, change_default=use_default)
             self.s.commit_profile(self.vault, name, p, key, use_default)
             self.secret.clear()
             self.refresh_key(self.secret, self.remove_button, name)
@@ -393,6 +398,8 @@ class SettingsPanel(Window):
         if not question(self, "删除本机密钥？", "仅移除本机保存的这个密钥。服务商平台的密钥仍有效。"):
             return
         with self.operation():
+            if not quota:
+                self.ctx.changing_provider(name)
             self.vault.delete(name, confirmed=True)
             if quota:
                 self.ctx.quota.invalidate(self.monitor.currentData())
@@ -711,6 +718,7 @@ class SettingsPanel(Window):
         reopen = self.reopen.isChecked() and action == "switch"
         self.ctx.quota.switching = True
         if action == "switch":
+            self.ctx.changing_provider("codex")
             self.ctx.quota.invalidate("codex")
         self.notify("正在处理账号… 如弹出浏览器，请在官方页面完成登录。")
         task = getattr(self.ctx.accounts, "register" if action == "renew" else action)

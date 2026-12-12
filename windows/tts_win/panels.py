@@ -42,6 +42,7 @@ class TextPanel(Window):
         }[kind]
         super().__init__(ctx, title, 670 if kind == "input" else 610, 520)
         self.kind = kind
+        self.auto_paused = False
         self.versions = []
         self.index = -1
         self.raw = ""
@@ -145,7 +146,9 @@ class TextPanel(Window):
         self.formatted = document.clean
         self.source.setPlainText(self.formatted)
         self.notify("已在本机识别。AI 修复或翻译会发送上方文字给所选服务。")
-        if self.kind == "translate":
+        if self.auto_paused:
+            self.notify("本机识别已完成。翻译设置已变更，请核对后手动翻译。")
+        elif self.kind == "translate":
             self.run()
 
     def toggle_raw(self):
