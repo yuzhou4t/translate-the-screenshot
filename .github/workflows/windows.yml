@@ -53,6 +53,8 @@ jobs:
         run: python windows/package.py
       - name: Run packaged TTS.exe in a clean profile and Unicode path
         run: python windows/verify_package.py
+      - name: Verify the clone launcher and reject a corrupt download
+        run: python windows/verify_bootstrap.py
       - name: Save isolated GUI previews
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

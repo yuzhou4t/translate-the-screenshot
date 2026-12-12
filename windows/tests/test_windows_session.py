@@ -88,6 +88,29 @@ class WindowsSession(unittest.TestCase):
         self.assertTrue(copy_if_unchanged(clipboard_sequence(), image))
         self.assertEqual(QApplication.clipboard().image().size(), image.size())
 
+    def test_single_window_capture_with_no_desktop_fallback(self):
+        from tts_win.recording import WindowFrames
+        import numpy as np
+
+        self.w.setStyleSheet("background:#21BF55;color:#101010;")
+        self.w.viewport().update()
+        QTest.qWait(200)
+        target = Target("TTS window capture probe", hwnd=int(self.w.winId()), pid=os.getpid())
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(WindowFrames, target, False)
+            wait_for(pending.done, 15)
+            source = pending.result()
+            try:
+                frame = source.get()
+                self.assertGreaterEqual(frame.shape[1], 450)
+                self.assertEqual(frame.shape[2], 4)
+                sampled = frame[frame.shape[0] // 2, frame.shape[1] // 2, :3].astype(int)
+                self.assertLess(int(np.max(np.abs(sampled - [85, 191, 33]))), 16)
+            finally:
+                stop = pool.submit(source.close)
+                wait_for(stop.done, 10)
+                stop.result()
+
     def test_actual_gdi_region_to_playable_h264_file(self):
         import av
 
