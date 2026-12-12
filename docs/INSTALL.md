@@ -2,7 +2,7 @@
 
 ## 下载
 
-[下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.1/TTS-0.3.0-macOS-universal.dmg) · [备用 ZIP](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.1/TTS-0.3.0-macOS-universal.zip) · [发布说明与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.1)
+[下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.dmg) · [备用 ZIP](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.zip) · [发布说明与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2)
 
 任选一个安装包即可。`Source code` 是项目源代码。希望继续使用上一版时，可前往[稳定版发布页](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest)。
 
@@ -46,6 +46,8 @@
 - API 翻译需要使用者填写自己的 Key、Endpoint 和模型。密钥保存在本机钥匙串，清空输入框再保存会保留已有密钥。删除时请使用专用删除按钮并确认。
 - Codex 订阅翻译需要本机可用的 Codex CLI 或带有 CLI 的桌面客户端，并已通过自己的 ChatGPT 账号登录；可用模型和额度取决于账号及服务端。
 - TTS 会检测本机已有的 AI 工具，按设置定期刷新已显示服务的额度。用量查询需要对应服务的登录状态或监控 Key，可在设置中调整。历史统计需要自行导入，跨设备定时任务不会随应用自动安装。
+- 查看 Cursor 额度前，请先登录本机 Cursor。点菜单栏 TTS 图标，进入 Cursor 详情页后点右上角刷新。若提示需要钥匙串授权，点“连接 Cursor”，核实系统弹窗中的应用和请求后自行选择。只允许一次时，重启后可能需要重新连接。后台刷新不会主动弹出授权请求。
+- 遇到“数据陈旧”时，请以数据源旁的上次成功时间为准。若提示数据库忙，请等 Cursor 完成更新再刷新。若登录已失效，请在 Cursor 中重新登录。
 - Codex 账号切换依赖本机已登记的账号；主动切换时会更新本机 Codex 登录并重启 Codex 桌面客户端，请先处理正在运行的任务。
 - 火山图片翻译 Beta 需要自己的火山 AccessKey，并在首次使用时同意上传整张截图。
 

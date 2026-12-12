@@ -135,6 +135,12 @@ final class AIUsageStore: ObservableObject {
         }
     }
 
+    func refreshDetail(_ id: AIUsageProviderID) async {
+        guard visibleProviderIDs.contains(id), !connectingProviders.contains(id),
+              states[id]?.isRefreshing != true else { return }
+        await refreshProvider(id)
+    }
+
     func refreshAll() async {
         await refresh(visibleProviderIDs)
     }

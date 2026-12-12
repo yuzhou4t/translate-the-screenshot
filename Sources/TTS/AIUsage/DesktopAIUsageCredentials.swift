@@ -1,4 +1,5 @@
 import CommonCrypto
+import Darwin
 import Foundation
 import LocalAuthentication
 import Security
@@ -69,22 +70,77 @@ enum DesktopAIUsageCredentials {
         throw AIUsageFailure.notConfigured("请先在 Grok Bot 中选择并登录账号。")
     }
 
-    private static func cursorValue(key: String) throws -> String {
-        let path = supportDirectory(.cursor).appendingPathComponent("User/globalStorage/state.vscdb").path
+    static func cursorValue(
+        key: String,
+        database: URL = supportDirectory(.cursor).appendingPathComponent("User/globalStorage/state.vscdb")
+    ) throws -> String {
+        let unavailable = AIUsageFailure.unavailable("暂时无法读取 Cursor 登录状态，请打开 Cursor 后重试。")
+        do {
+            do {
+                return try readCursorValue(key, path: database.path, flags: SQLITE_OPEN_READONLY)
+            } catch let error as CursorDatabaseError where error.code == SQLITE_CANTOPEN {
+                // macOS SQLite cannot open some checkpointed WAL databases read-only after
+                // Cursor exits. Immutable mode skips locking, so never use it on a live WAL.
+                guard let before = closedDatabaseStamp(database.path) else {
+                    if access(database.path, F_OK) != 0 && errno == ENOENT {
+                        throw AIUsageFailure.notConfigured("请先在 Cursor 中登录。")
+                    }
+                    throw unavailable
+                }
+                let result = Result {
+                    try readCursorValue(key, path: database.absoluteString + "?immutable=1",
+                                        flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
+                }
+                guard closedDatabaseStamp(database.path) == before else { throw unavailable }
+                return try result.get()
+            }
+        } catch let error as CursorDatabaseError {
+            if error.code == SQLITE_BUSY || error.code == SQLITE_LOCKED {
+                throw AIUsageFailure.unavailable("Cursor 正在更新登录状态，请稍后重试。")
+            }
+            throw unavailable
+        }
+    }
+
+    private struct ClosedDatabaseStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let changeSeconds: Int
+        let changeNanoseconds: Int
+    }
+
+    private static func closedDatabaseStamp(_ path: String) -> ClosedDatabaseStamp? {
+        var file = stat()
+        guard lstat(path, &file) == 0, file.st_mode & S_IFMT == S_IFREG else { return nil }
+        for suffix in ["-wal", "-shm", "-journal"] {
+            var sidecar = stat()
+            guard lstat(path + suffix, &sidecar) != 0, errno == ENOENT else { return nil }
+        }
+        return ClosedDatabaseStamp(device: file.st_dev, inode: file.st_ino, size: file.st_size,
+                                   changeSeconds: file.st_ctimespec.tv_sec,
+                                   changeNanoseconds: file.st_ctimespec.tv_nsec)
+    }
+
+    private struct CursorDatabaseError: Error {
+        let code: Int32
+    }
+
+    private static func readCursorValue(_ key: String, path: String, flags: Int32) throws -> String {
+        func check(_ code: Int32) throws {
+            guard code == SQLITE_OK else { throw CursorDatabaseError(code: code) }
+        }
         var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            throw AIUsageFailure.notConfigured("请先在 Cursor 中登录。")
-        }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 1000)
+        try check(sqlite3_open_v2(path, &db, flags, nil))
+        try check(sqlite3_busy_timeout(db, 1000))
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT value FROM ItemTable WHERE key = ? LIMIT 1", -1, &statement, nil) == SQLITE_OK else {
-            throw AIUsageFailure.unavailable("暂时无法读取 Cursor 登录状态。")
-        }
         defer { sqlite3_finalize(statement) }
-        _ = key.withCString { sqlite3_bind_text(statement, 1, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
-        guard sqlite3_step(statement) == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else {
+        try check(sqlite3_prepare_v2(db, "SELECT value FROM ItemTable WHERE key = ? LIMIT 1", -1, &statement, nil))
+        try check(key.withCString { sqlite3_bind_text(statement, 1, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) })
+        let step = sqlite3_step(statement)
+        guard step == SQLITE_ROW || step == SQLITE_DONE else { throw CursorDatabaseError(code: step) }
+        guard step == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else {
             throw AIUsageFailure.notConfigured("请先在 Cursor 中登录。")
         }
         return String(cString: text)

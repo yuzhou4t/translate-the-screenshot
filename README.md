@@ -8,7 +8,7 @@
 
 TTS 是一个常驻菜单栏的 macOS 工具，支持原生录屏、截图到剪贴板、划词翻译、输入翻译、截图翻译、截图 OCR、图片 OCR、截图译文覆盖、AI 用量查看和 Codex 账号切换。
 
-**[下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.1/TTS-0.3.0-macOS-universal.dmg)** · [ZIP 与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.1) · [最新稳定版](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest) · [首次安装](docs/INSTALL.md)
+**[下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.dmg)** · [ZIP 与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2) · [最新稳定版](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest) · [首次安装](docs/INSTALL.md)
 
 适用于 macOS 15 及以上的 Apple 芯片和 Intel Mac，无需编译。当前预览版未经过 Apple 公证。确认来源可信后，首次打开可能需要在“系统设置 → 隐私与安全性”选择“仍要打开”。
 
@@ -177,7 +177,7 @@ CC Switch 通过只读数据库导入，兼容近期明细与历史日汇总。C
 
 ### 直接下载安装
 
-从 [0.3.0 预览版发布页](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.1) 下载 `.dmg`，打开后将 `TTS.app` 拖入 `Applications`，再从“应用程序”启动。也可下载 `.zip`，解压并将 `TTS.app` 放入“应用程序”。
+从 [0.3.0 预览版发布页](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2) 下载 `.dmg`，打开后将 `TTS.app` 拖入 `Applications`，再从“应用程序”启动。也可下载 `.zip`，解压并将 `TTS.app` 放入“应用程序”。
 
 启动后在屏幕右上角菜单栏找到 TTS。首次打开、权限授权、翻译服务和 AI 工具的配置方法见 [安装说明](docs/INSTALL.md)。GitHub 自动提供的 `Source code` 是源码，普通使用请选择 TTS 安装包。
 

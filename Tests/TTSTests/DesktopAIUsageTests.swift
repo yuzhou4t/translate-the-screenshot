@@ -8,8 +8,13 @@ import Testing
 @Suite("Desktop AI usage")
 struct DesktopAIUsageTests {
     @Test func liveDesktopUsageWhenExplicitlyEnabled() async throws {
-        guard ProcessInfo.processInfo.environment["TTS_DESKTOP_USAGE_LIVE"] == "1" else { return }
-        for id in [AIUsageProviderID.grokBot, .cursor] {
+        let ids: [AIUsageProviderID]
+        switch ProcessInfo.processInfo.environment["TTS_DESKTOP_USAGE_LIVE"] {
+        case "1": ids = [.grokBot, .cursor]
+        case "cursor": ids = [.cursor]
+        default: return
+        }
+        for id in ids {
             let snapshot = try await DesktopAIUsageProvider(id: id).fetchUsage()
             #expect(snapshot.providerID == id)
             #expect(!snapshot.metrics.isEmpty)

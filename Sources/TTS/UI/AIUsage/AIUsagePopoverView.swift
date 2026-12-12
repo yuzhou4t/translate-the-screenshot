@@ -24,7 +24,7 @@ struct AIUsagePopoverView: View {
                     state: usageStore.states[selectedProviderID] ?? .empty,
                     codexAccountSwitcherStore: codexAccountSwitcherStore,
                     onBack: { navigate(to: nil) },
-                    onRefresh: { usageStore.refreshNow() },
+                    onRefresh: { Task { await usageStore.refreshDetail(selectedProviderID) } },
                     onConnect: { Task { await usageStore.connectDesktopProvider(selectedProviderID) } }
                 )
                 .transition(detailTransition)
@@ -846,7 +846,8 @@ struct AIUsageProviderDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("数据源：\(snapshot.source) · \(snapshot.updatedAt.formatted(date: .omitted, time: .shortened))")
+                let dateStyle: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(snapshot.updatedAt) ? .omitted : .numeric
+                Text("数据源：\(snapshot.source) · \(snapshot.updatedAt.formatted(date: dateStyle, time: .shortened))")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
             } else {

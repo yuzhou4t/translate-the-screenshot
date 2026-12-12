@@ -632,6 +632,31 @@ struct AIUsageTests {
         #expect(store.states[.grok]?.snapshot != nil)
     }
 
+    @Test("A detail refresh can run while another provider is still loading")
+    @MainActor func detailRefreshDuringBulkRefresh() async throws {
+        let suite = "TTSTests.DetailRefresh.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.codex])
+        let gate = CursorRefreshRaceGate()
+        let resolver = FakeAIUsageProviderResolver(providers: [
+            .codex: FakeAIUsageProvider(id: .codex) { try await gate.fetch() },
+            .cursor: FakeAIUsageProvider(id: .cursor) { try await gate.fetch() },
+        ])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        let bulk = Task { await store.refreshAll() }
+        await gate.waitForFirstRequest()
+        await store.refreshDetail(.codex)
+        #expect(store.states[.codex]?.isRefreshing == true)
+        settings.setProviderVisible(true, id: .cursor)
+        await store.refreshDetail(.cursor)
+        #expect(store.states[.cursor]?.snapshot?.metrics.first?.remainingFraction == 0.7)
+        await gate.releaseFirstRequest()
+        await bulk.value
+        #expect(store.states[.cursor]?.failure == nil)
+    }
+
     @Test("A previous background failure cannot overwrite a newly connected Cursor snapshot")
     @MainActor func cursorReconnectWinsOverOlderRefresh() async throws {
         let suite = "TTSTests.CursorReconnect.\(UUID())"
