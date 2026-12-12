@@ -3,6 +3,7 @@
 import queue
 import threading
 from itertools import count
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
@@ -32,6 +33,7 @@ class Jobs(QObject):
         super().__init__(parent)
         self.ids = count()
         self.work = queue.Queue()
+        self.size = size
         self.jobs = {}
         self.latest = {}
         self.ready.connect(self._complete, Qt.ConnectionType.QueuedConnection)
@@ -40,7 +42,11 @@ class Jobs(QObject):
 
     def _worker(self):
         while True:
-            job, token, run = self.work.get()
+            item = self.work.get()
+            if item is None:
+                return
+            job, token, run = item
+            del item
             result = error = None
             try:
                 token.check()
@@ -53,6 +59,12 @@ class Jobs(QObject):
                 return
             finally:
                 del run, result, error, token
+
+    def shutdown(self):
+        for who, key in tuple(self.latest):
+            self.cancel(who, key)
+        for _ in range(self.size):
+            self.work.put(None)
 
     def start(self, owner, key, run, done, fail):
         self.cancel(owner, key)
@@ -94,6 +106,7 @@ def apply_style(theme="system"):
         if dark
         else ("#f1f6fd", "#ffffff", "#152640", "#556a85", "#d3e1f1", "#e3efff", "#1968d5", "#175ab8")
     )
+    arrow = Path(__file__).with_name("chevron.svg").as_posix()
     app.setStyle("Fusion")
     app.setStyleSheet(f"""
     QWidget {{ font-size: 14px; color: {text}; }}
@@ -114,9 +127,16 @@ def apply_style(theme="system"):
     QPushButton#primary {{ background: {primary}; color: white; border-color: {primary}; font-weight: 600; }}
     QPushButton#primary:hover {{ background: #1c58b5; }}
     QPushButton#link {{ background: transparent; border-color: transparent; color: {accent}; }}
-    QPushButton#danger {{ color: #e04c50; }}
+    QPushButton#danger:enabled {{ color: #e04c50; }}
     QPushButton:disabled, QComboBox:disabled, QLineEdit:disabled {{ color: {muted}; background: {bg}; }}
     QComboBox, QLineEdit, QSpinBox {{ min-height: 21px; }}
+    QComboBox::drop-down {{ border: none; width: 24px; }}
+    QComboBox::down-arrow {{ image: url("{arrow}"); width: 14px; height: 14px; }}
+    QPushButton#quickAction {{ min-height: 30px; }}
+    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px 0; }}
+    QScrollBar::handle:vertical {{ background: {border}; border-radius: 4px; min-height: 28px; }}
+    QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical {{ height: 0; }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
     QPlainTextEdit, QTextEdit {{ padding: 11px; font-size: 16px; }}
     QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus, QPushButton:focus {{ border: 1px solid #5097ee; }}
     QScrollArea, QScrollArea > QWidget > QWidget {{ border: 0; background: transparent; }}

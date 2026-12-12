@@ -1,0 +1,207 @@
+"""Integration and regression tests using temporary, per-test user profiles."""
+
+from dataclasses import replace
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtTest import QTest
+
+from tts_win.app import Context, Instance, prepare
+from tts_win.config import ACTIONS, SERVICES, Profile, Settings, UserError
+from tts_win.quota import Metric
+from tts_win.settings_panel import PAGES
+from tts_win.translation import Result
+
+from test_desktop import wait_for
+from test_imaging import sample
+from test_translation import MemoryCrypto
+
+
+class FullClient(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = prepare()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.errors = []
+        previous = sys.excepthook
+        self.addCleanup(setattr, sys, "excepthook", previous)
+        sys.excepthook = lambda kind, exc, trace: self.errors.append(kind.__name__ + ": " + str(exc))
+        self.ctx = Context(self.folder, crypto=MemoryCrypto, tray=False)
+        self.ctx.start(register=False)
+        self.home = self.ctx.windows["dashboard"]
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.ctx.shutdown()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertFalse(self.errors, self.errors)
+
+    def test_only_one_instance(self):
+        calls = []
+        existing = Instance(self.folder, lambda: calls.append(1))
+        another = Instance(self.folder, lambda: None)
+        try:
+            self.assertTrue(existing.acquire())
+            self.assertFalse(another.acquire())
+            wait_for(lambda: bool(calls))
+        finally:
+            existing.close()
+            another.close()
+
+    def test_home_to_input_and_back(self):
+        self.assertEqual(set(self.home.tools), set(ACTIONS))
+        self.ctx.engine.translate = Mock(return_value=Result("一张票", "mymemory"))
+        QTest.mouseClick(self.home.tools["input"], Qt.LeftButton)
+        w = self.ctx.windows["input"]
+        self.assertTrue(w.isVisible())
+        wait_for(lambda: w.isActiveWindow() and w.source.hasFocus())
+        w.source.setPlainText("One ticket")
+        QTest.keyClick(w.source, Qt.Key_Return, Qt.ControlModifier)
+        wait_for(lambda: bool(w.versions))
+        self.assertEqual(w.output.toPlainText(), "一张票")
+        self.assertIs(self.ctx.action("input"), w)
+        w.close()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertNotIn("input", self.ctx.windows)
+        self.assertFalse(self.home.isVisible())
+        self.assertTrue(self.ctx.dashboard().isVisible())
+
+    def test_all_pages_and_service_drafts(self):
+        w = self.ctx.settings_window()
+        for page in PAGES:
+            w.page(page)
+            self.app.processEvents()
+            self.assertTrue(w.stack.currentWidget().isVisible())
+            self.assertGreater(w.stack.currentWidget().width(), 300)
+        w.page("翻译服务")
+        for name in SERVICES:
+            w.service.setCurrentIndex(w.service.findData(name))
+            self.assertEqual(w.current_profile(), Profile.default(name))
+            if name == "openai":
+                w.secret.setText("draft")
+        w.service.setCurrentIndex(w.service.findData("openai"))
+        self.assertEqual(w.secret.text(), "draft")
+        w.save_service(True)
+        self.assertEqual(w.secret.text(), "")
+        self.assertEqual(self.ctx.settings["primary"], "openai")
+        w.save_service()
+        self.assertEqual(self.ctx.vault.read("openai"), "draft")
+        w.address.setText("https://example.com/v1")
+        w.save_service()
+        self.assertIn("重新填写", w.status.text())
+        self.assertEqual(self.ctx.settings.profile("openai"), Profile.default("openai"))
+        w.secret.setText("replacement")
+        w.save_service()
+        self.assertEqual(self.ctx.vault.read("openai"), "replacement")
+        self.assertEqual(Settings(self.folder).profile("openai").endpoint, "https://example.com/v1")
+        with patch("tts_win.settings_panel.question", return_value=False):
+            w.delete_secret()
+        self.assertTrue(self.ctx.vault.has("openai"))
+        with patch("tts_win.settings_panel.question", return_value=True):
+            w.delete_secret()
+        self.assertFalse(self.ctx.vault.has("openai"))
+
+    def test_profile_write_error_rolls_back_secret(self):
+        s, v = self.ctx.settings, self.ctx.vault
+        v.save("openai", "original")
+        profile = replace(s.profile("openai"), endpoint="https://example.net")
+        with patch("tts_win.config.atomic_json", side_effect=OSError("mock")):
+            with self.assertRaises(OSError):
+                s.commit_profile(v, "openai", profile, "replacement", True)
+        self.assertEqual(v.read("openai"), "original")
+        self.assertNotEqual(s.profile("openai"), profile)
+        with self.assertRaises(UserError):
+            s.commit_profile(v, "openai", profile, "", True)
+
+    def test_shortcut_rejection_keeps_old_registration(self):
+        w = self.ctx.settings_window("快捷键")
+        old = self.ctx.settings["keys"]
+        self.ctx.keys.bind = Mock(side_effect=[["Ctrl+Alt+B"], []])
+        w.key_edits["input"].setKeySequence(QKeySequence("Ctrl+Alt+B"))
+        w.save_keys()
+        self.assertIn("占用", w.status.text())
+        self.assertEqual(self.ctx.settings["keys"], old)
+        self.ctx.keys.bind.assert_called_with(old)
+
+    def test_quick_customization_does_not_remove_tray_access(self):
+        w = self.ctx.settings_window("快捷入口")
+        w.quick.item(0).setCheckState(Qt.Unchecked)
+        from PySide6.QtWidgets import QPushButton
+
+        save = next(b for b in w.findChildren(QPushButton) if b.text() == "保存快捷入口")
+        save.click()
+        self.app.processEvents()
+        self.assertNotIn("capture", self.home.tools)
+        self.assertTrue(any(i.text().startswith("截图到剪贴板") for i in self.ctx.menu.actions()))
+        self.assertNotIn("capture", Settings(self.folder)["quick"])
+
+    def test_settings_persist_and_subscription_controls(self):
+        w = self.ctx.settings_window()
+        w.target.setText("fr")
+        w.direction.setCurrentIndex(w.direction.count() - 1)
+        w.theme.setCurrentIndex(w.theme.findData("dark"))
+        w.save_general()
+        self.assertTrue(self.app.property("dark"))
+        self.assertEqual(Settings(self.folder).languages(), ("auto", "fr"))
+        w.page("订阅监控")
+        w.monitor_key.setText("metric-key")
+        w.save_monitor_key()
+        self.assertNotIn("metric-key", self.ctx.settings.path.read_text(encoding="utf8"))
+        self.assertEqual(self.ctx.vault.read("quota-deepseek"), "metric-key")
+        self.assertFalse(self.ctx.vault.has("deepseek"))
+        with patch("tts_win.quota.fetch", return_value=[Metric("余额", "10.00")]) as fetch:
+            w.monitor_order.item(4).setCheckState(Qt.Checked)
+            w.save_monitors()
+            wait_for(lambda: "deepseek" in self.ctx.quota.results)
+            fetch.assert_called_once()
+            self.assertEqual(self.ctx.settings["monitors"], ["deepseek"])
+            w.monitor_order.item(4).setCheckState(Qt.Unchecked)
+            w.save_monitors()
+            self.assertFalse(self.ctx.quota.results)
+
+    def test_new_copy_during_silent_ocr_wins(self):
+        with patch("tts_win.app.copy_if_unchanged", return_value=False) as guard:
+            self.ctx.received("silent", sample(), 34)
+            wait_for(lambda: len(self.ctx.windows) > 1, 25)
+            guard.assert_called_once()
+            w = next(v for v in self.ctx.windows.values() if v is not self.home)
+            self.assertIn("train", w.source.toPlainText().lower())
+            self.assertIn("保留", w.status.text())
+
+    def test_screenshot_picker_to_ocr_and_translation(self):
+        self.ctx.engine.translate = Mock(return_value=Result("有火车票。", "mymemory"))
+        image = sample()
+
+        def pick(name, done, cancel):
+            self.assertEqual(name, "translate")
+            done(image, None, image.rect())
+
+        self.ctx.capture.start = pick
+        self.home.tools["translate"].click()
+        wait_for(lambda: any(getattr(w, "versions", []) for w in self.ctx.windows.values()), 25)
+        w = next(v for v in self.ctx.windows.values() if v is not self.home)
+        self.assertIn("train", w.source.toPlainText().lower())
+        self.assertIn("火车票", w.output.toPlainText())
+        self.ctx.engine.translate.assert_called_once()
+
+    def test_real_image_file_does_not_contact_translator(self):
+        self.ctx.engine.translate = Mock()
+        path = self.folder / "车票 image.png"
+        self.assertTrue(sample().save(str(path)))
+        w = self.ctx.ocr_file(path)
+        wait_for(lambda: bool(w.raw), 25)
+        self.assertIn("train", w.source.toPlainText().lower())
+        self.ctx.engine.translate.assert_not_called()
+        hist = self.ctx.history_window()
+        wait_for(lambda: hist.reload.isEnabled())
+        self.assertEqual(hist.table.horizontalHeaderItem(0).text(), "工具")
+        self.assertEqual(hist.table.rowCount(), 0)

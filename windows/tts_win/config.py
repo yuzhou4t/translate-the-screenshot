@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 from threading import RLock
@@ -166,12 +167,19 @@ class Profile:
 
     def validate(self, name):
         svc = SERVICES[name]
+        if any(
+            not isinstance(v, str) or any(ord(c) < 32 for c in v)
+            for v in (self.endpoint, self.model, self.identifier, self.region)
+        ):
+            raise UserError("配置包含无效字符，请检查地址、模型、区域和服务商 ID。")
         if svc.endpoint:
             endpoint(self.endpoint)
         if svc.models and not self.model.strip():
             raise UserError("请填写模型名称。")
-        if not 3 <= self.timeout <= 180:
+        if type(self.timeout) is not int or not 3 <= self.timeout <= 180:
             raise UserError("超时时间应为 3 至 180 秒。")
+        if svc.region and not self.region.strip():
+            raise UserError("请填写服务区域。")
         if name in {"tencent", "volcengine"} and urlsplit(self.endpoint).path.strip("/"):
             raise UserError("签名服务需使用根地址。")
         if name == "mymemory" and self.endpoint != svc.endpoint:
@@ -198,6 +206,7 @@ def defaults():
         "theme": "system",
         "ocr": "auto",
         "debug": False,
+        "monthly": False,
     }
 
 
@@ -261,6 +270,27 @@ class Settings:
         profile.validate(name)
         self.update(profiles={**self["profiles"], name: asdict(profile)})
 
+    def commit_profile(self, vault, name, profile, key, use_default=False):
+        # Do not let a concurrent worker observe a new key with the previous endpoint.
+        profile.validate(name)
+        with self.lock, vault.lock:
+            if self.changed_origin(name, profile) and not key.strip() and vault.has(name):
+                raise UserError("服务地址已更改，请重新填写此地址使用的密钥。")
+            changes = {"profiles": {**self["profiles"], name: asdict(profile)}}
+            if use_default:
+                changes["primary"] = name
+                if name == self["backup"]:
+                    changes["backup"] = ""
+            with vault.replace(name, key):
+                self.update(**changes)
+
+    def changed_origin(self, name, profile):
+        def origin(url):
+            u = urlsplit(url)
+            return u.scheme, u.netloc.lower()
+
+        return origin(profile.endpoint) != origin(self.profile(name).endpoint)
+
     def languages(self):
         source, target = DIRECTIONS[self["direction"]]
         return source, target or self["target"]
@@ -298,9 +328,31 @@ class Vault:
         from .storage import atomic_bytes
 
         if value.strip():
+            if any(ord(c) < 32 for c in value.strip()):
+                raise UserError("密钥含有换行或控制字符，请重新填写。")
             with self.lock:
                 data = self.crypto.CryptProtectData(value.strip().encode(), "TTS", None, None, None, 1)
                 atomic_bytes(self._file(name), data)
+
+    @contextmanager
+    def replace(self, name, value):
+        from .storage import atomic_bytes
+
+        with self.lock:
+            if not value.strip():
+                yield
+                return
+            path = self._file(name)
+            previous = path.read_bytes() if path.exists() else None
+            self.save(name, value)
+            try:
+                yield
+            except Exception:
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_bytes(path, previous)
+                raise
 
     def delete(self, name, *, confirmed):
         if confirmed:

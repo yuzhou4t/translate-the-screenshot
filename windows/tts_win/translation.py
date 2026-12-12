@@ -195,11 +195,14 @@ class Translator:
                 failures.append("AI 修复需选择支持提示词的翻译模型。")
                 continue
             try:
-                p = profile if profile is not None and once == name else self.settings.profile(name)
-                p.validate(name)
-                secret = (key.strip() if once == name else "") or (
-                    self.vault.read(name) if SERVICES[name].secret else ""
-                )
+                with self.settings.lock:
+                    p = profile if profile is not None and once == name else self.settings.profile(name)
+                    p.validate(name)
+                    if not key.strip() and self.settings.changed_origin(name, p) and SERVICES[name].secret:
+                        raise UserError("服务地址已变更，请重新填写密钥。")
+                    secret = (key.strip() if once == name else "") or (
+                        self.vault.read(name) if SERVICES[name].secret else ""
+                    )
                 if SERVICES[name].secret and not secret:
                     raise UserError("请先在设置中保存密钥。")
                 if SERVICES[name].identifier and not p.identifier:
