@@ -27,11 +27,11 @@ final class InputTranslateWindowController {
             panel.level = .floating
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.isReleasedWhenClosed = false
+            let model = InputTranslateViewModel(translationService: translationService)
+            panel.onDismiss = { [weak model] in model?.cancel() }
             panel.contentViewController = NSHostingController(
                 rootView: InputTranslateView(
-                    viewModel: InputTranslateViewModel(
-                        translationService: self.translationService
-                    ),
+                    viewModel: model,
                     onClose: { [weak self] in
                         self?.close()
                     }
@@ -51,6 +51,18 @@ final class InputTranslateWindowController {
 }
 
 private final class InputTranslatePanel: NSPanel {
+    var onDismiss: (() -> Void)?
+
+    override func orderOut(_ sender: Any?) {
+        onDismiss?()
+        super.orderOut(sender)
+    }
+
+    override func close() {
+        onDismiss?()
+        super.close()
+    }
+
     override var canBecomeKey: Bool {
         true
     }

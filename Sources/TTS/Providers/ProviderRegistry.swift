@@ -108,7 +108,7 @@ final class ProviderRegistry {
                 client: client
             )
         case .myMemory:
-            return MyMemoryProvider()
+            return MyMemoryProvider(timeout: config.timeout)
         case .deepL:
             guard let apiKeyRef = config.credentialAccount,
                   let apiKey = try keychainService.loadAPIKey(account: apiKeyRef),

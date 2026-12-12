@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
     let id: TranslationProviderID = .myMemory
@@ -9,22 +10,34 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
     private static let closingBatchMarkerPrefix = "[[/TTSB"
 
     private let endpoint = URL(string: "https://api.mymemory.translated.net/get")!
+    private static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        return URLSession(configuration: configuration)
+    }()
     private let urlSession: URLSession
+    private let timeout: TimeInterval
 
-    init(urlSession: URLSession = .shared) {
+    init(urlSession: URLSession = defaultSession, timeout: TimeInterval = 30) {
         self.urlSession = urlSession
+        self.timeout = timeout.isFinite && timeout > 0 ? timeout : 30
     }
 
     func translate(_ request: TranslationRequest) async throws -> TranslationResponse {
         guard request.text.utf8.count <= Self.maximumTextBytes else {
-            throw TranslationProviderError.providerMessage("MyMemory 免费接口单次最多支持约 500 bytes 文本，请选短一点再试。")
+            throw TranslationProviderError.textTooLong(maxBytes: Self.maximumTextBytes)
         }
 
-        let sourceLanguage = sourceLanguageCode(from: request.sourceLanguage)
+        let sourceLanguage = sourceLanguageCode(from: request.sourceLanguage, sample: request.text)
+        let target = targetLanguageCode(from: request.targetLanguage)
+        if sourceLanguage == target {
+            return TranslationResponse(translatedText: request.text, providerID: id, detectedSourceLanguage: sourceLanguage)
+        }
         let translatedText = try await requestTranslation(
             request.text,
             sourceLanguage: sourceLanguage,
-            targetLanguage: targetLanguageCode(from: request.targetLanguage)
+            targetLanguage: target
         )
 
         return TranslationResponse(
@@ -39,21 +52,28 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
         sourceLanguage: String?,
         targetLanguage: String
     ) async throws -> [IdentifiedTranslationTextResult] {
-        let payloads = Self.makeBatchPayloads(from: items)
+        let payloads = Self.makeBatchPayloads(from: items) { text in
+            sourceLanguageCode(from: sourceLanguage, sample: text)
+        }
         guard !payloads.isEmpty else {
             return []
         }
 
-        let sourceLanguageCode = sourceLanguageCode(from: sourceLanguage)
         let targetLanguageCode = targetLanguageCode(from: targetLanguage)
         var output: [IdentifiedTranslationTextResult] = []
         output.reserveCapacity(items.count)
 
         for payload in payloads {
             try Task.checkCancellation()
+            if payload.source == targetLanguageCode {
+                output += payload.entries.map {
+                    IdentifiedTranslationTextResult(id: $0.id, translatedText: items[$0.index].text)
+                }
+                continue
+            }
             let translatedText = try await requestTranslation(
                 payload.query,
-                sourceLanguage: sourceLanguageCode,
+                sourceLanguage: payload.source,
                 targetLanguage: targetLanguageCode
             )
             output.append(contentsOf: Self.parseBatchTranslation(
@@ -66,12 +86,15 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
     }
 
     static func makeBatchPayloads(
-        from items: [IdentifiedTranslationText]
+        from items: [IdentifiedTranslationText],
+        source: (String) -> String = { _ in "en" }
     ) -> [BatchPayload] {
         var payloads: [BatchPayload] = []
         var currentFragments: [String] = []
         var currentEntries: [BatchEntry] = []
         var seenIDs = Set<String>()
+        var queryBytes = 0
+        var currentSource = ""
 
         func flushCurrentPayload() {
             guard !currentFragments.isEmpty else {
@@ -80,11 +103,13 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
             payloads.append(
                 BatchPayload(
                     query: currentFragments.joined(separator: "\n"),
-                    entries: currentEntries
+                    entries: currentEntries,
+                    source: currentSource
                 )
             )
             currentFragments.removeAll(keepingCapacity: true)
             currentEntries.removeAll(keepingCapacity: true)
+            queryBytes = 0
         }
 
         for (index, item) in items.enumerated() {
@@ -105,11 +130,12 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
                 continue
             }
 
-            let candidate = (currentFragments + [fragment]).joined(separator: "\n")
-            if candidate.utf8.count > maximumTextBytes {
+            let language = source(text)
+            if language != currentSource || queryBytes + 1 + fragment.utf8.count > maximumTextBytes {
                 flushCurrentPayload()
+                currentSource = language
             }
-
+            queryBytes += fragment.utf8.count + (currentFragments.isEmpty ? 0 : 1)
             currentFragments.append(fragment)
             currentEntries.append(entry)
         }
@@ -164,13 +190,18 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
             URLQueryItem(name: "langpair", value: "\(sourceLanguage)|\(targetLanguage)")
         ]
 
+        // Query decoders often interpret a literal plus as whitespace (e.g. C++).
+        let encodedQuery = components?.percentEncodedQuery
+        components?.percentEncodedQuery = encodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components?.url else {
             throw TranslationProviderError.invalidEndpoint
         }
 
-        let (data, response) = try await urlSession.data(from: url)
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
+        let request = URLRequest(url: url, timeoutInterval: timeout)
+        let (data, response) = try await urlSession.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else { throw TranslationProviderError.invalidResponse }
+        if httpResponse.statusCode == 429 { throw TranslationProviderError.rateLimited("MyMemory 请求过于频繁。") }
+        guard (200..<300).contains(httpResponse.statusCode) else {
             throw TranslationProviderError.invalidResponse
         }
 
@@ -219,12 +250,13 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
         return range
     }
 
-    private func sourceLanguageCode(from sourceLanguage: String?) -> String {
-        guard let sourceLanguage, !sourceLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "en"
-        }
-
-        return normalizeLanguageCode(sourceLanguage)
+    func sourceLanguageCode(from sourceLanguage: String?, sample: String) -> String {
+        if let source = sourceLanguage?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !source.isEmpty, source.lowercased() != "auto" { return normalizeLanguageCode(source) }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(sample)
+        guard let language = recognizer.dominantLanguage, language != .undetermined else { return "en" }
+        return normalizeLanguageCode(language.rawValue)
     }
 
     private func targetLanguageCode(from targetLanguage: String) -> String {
@@ -233,9 +265,9 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
 
     private func normalizeLanguageCode(_ value: String) -> String {
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "chinese", "中文", "简体中文", "zh", "zh-cn":
+        case "chinese", "中文", "简体中文", "zh", "zh-cn", "zh-hans":
             return "zh-CN"
-        case "traditional chinese", "繁体中文", "zh-tw":
+        case "traditional chinese", "繁体中文", "zh-tw", "zh-hant":
             return "zh-TW"
         case "english", "英语", "en", "en-us", "en-gb":
             return "en"
@@ -259,6 +291,7 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
     struct BatchPayload: Equatable {
         var query: String
         var entries: [BatchEntry]
+        var source: String
     }
 
     struct BatchEntry: Equatable {

@@ -17,6 +17,8 @@ final class TranslationService {
         )
     }
 
+    var defaultTranslationDirection: TranslationDirection { providerFactory.translationDirection }
+
     var defaultTargetLanguage: String {
         providerFactory.targetLanguage
     }
@@ -39,7 +41,8 @@ final class TranslationService {
 
         let finalTargetLanguage = resolvedTargetLanguage(targetLanguage)
         let finalTranslationMode = translationMode ?? providerFactory.defaultTranslationMode
-        let finalSourceLanguage = sourceLanguage ?? providerFactory.sourceLanguage
+        // In the input window, nil is an explicit choice of automatic detection.
+        let finalSourceLanguage = scenario == .input ? sourceLanguage : sourceLanguage ?? providerFactory.sourceLanguage
 
         let request = TranslationRequest(
             text: trimmedText,
@@ -257,6 +260,7 @@ final class TranslationService {
             )
         } catch {
             try Self.propagateCancellation(error)
+            if case TranslationProviderError.textTooLong = error, providerPlan.fallback == nil { throw error }
             let firstKind = classify(error)
             failureKinds.append(firstKind)
 
@@ -454,6 +458,13 @@ final class TranslationService {
                 : "当前服务商请求失败，请检查服务商额度或限流状态。"
         }
 
+        if !fallbackAttempted, failureKinds.contains(.timeout) {
+            return "翻译请求超时，请检查网络连接或在设置中延长超时时间。"
+        }
+        if !fallbackAttempted, failureKinds.contains(.networkError) {
+            return "无法连接翻译服务，请检查网络后重试。"
+        }
+
         if failureKinds.contains(.invalidAPIKey) {
             return fallbackAttempted
                 ? "主翻译服务请求失败，全局备用服务也未成功。请检查 API Key、模型名称、网络连接或服务商额度。"
@@ -491,6 +502,8 @@ final class TranslationService {
     private func classify(_ error: Error) -> TranslationFailureKind {
         switch error {
         case TranslationProviderError.timeout:
+            return .timeout
+        case let urlError as URLError where urlError.code == .timedOut:
             return .timeout
         case TranslationProviderError.authenticationFailed,
             TranslationProviderError.missingAPIKey:
