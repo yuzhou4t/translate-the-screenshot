@@ -61,11 +61,16 @@ private final class ScreenRecordingVideoWriter: NSObject, SCStreamOutput, @unche
         super.init()
     }
 
-    var recordedDuration: TimeInterval {
-        sampleQueue.sync {
-            guard let firstPresentationTime, let lastPresentationTime else { return 0 }
-            let duration = CMTimeGetSeconds(CMTimeSubtract(lastPresentationTime, firstPresentationTime))
-            return duration.isFinite ? max(0, duration) : 0
+    func recordedDuration() async -> TimeInterval {
+        await withCheckedContinuation { continuation in
+            sampleQueue.async { [self] in
+                guard let firstPresentationTime, let lastPresentationTime else {
+                    continuation.resume(returning: 0)
+                    return
+                }
+                let duration = CMTimeGetSeconds(CMTimeSubtract(lastPresentationTime, firstPresentationTime))
+                continuation.resume(returning: duration.isFinite ? max(0, duration) : 0)
+            }
         }
     }
 
@@ -131,10 +136,13 @@ private final class ScreenRecordingVideoWriter: NSObject, SCStreamOutput, @unche
         }
     }
 
-    func cancel() {
-        sampleQueue.sync {
-            writer.cancelWriting()
-            try? FileManager.default.removeItem(at: outputURL)
+    func cancel() async {
+        await withCheckedContinuation { continuation in
+            sampleQueue.async { [self] in
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: outputURL)
+                continuation.resume()
+            }
         }
     }
 
@@ -528,7 +536,7 @@ final class ScreenRecordingController: NSObject, ObservableObject {
             expectedStop = false
             try await nextStream.startCapture()
         } catch {
-            nextVideoWriter?.cancel()
+            await nextVideoWriter?.cancel()
             stream = nil
             frameSink = nil
             videoWriter = nil
@@ -667,23 +675,33 @@ final class ScreenRecordingController: NSObject, ObservableObject {
         timerTask?.cancel()
         timerTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                let current: TimeInterval
-                if let output = self.recordingOutput {
-                    current = CMTimeGetSeconds(output.recordedDuration)
-                } else if let videoWriter = self.videoWriter {
-                    current = videoWriter.recordedDuration
-                } else {
-                    return
-                }
-                let elapsed = Self.effectiveElapsed(
-                    completed: self.accumulatedDuration,
-                    current: current
-                )
-                self.state = .recording(elapsed: elapsed)
-                try? await Task.sleep(for: .milliseconds(250))
+                guard let delay = await self?.updateElapsedTimer() else { return }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }
+    }
+
+    private func updateElapsedTimer() async -> TimeInterval? {
+        let current: TimeInterval
+        if let recordingOutput {
+            current = CMTimeGetSeconds(recordingOutput.recordedDuration)
+        } else if let videoWriter {
+            current = await videoWriter.recordedDuration()
+        } else {
+            return nil
+        }
+        // Stop/pause can complete while the encoder queue drains.
+        guard !Task.isCancelled, case let .recording(previous) = state else { return nil }
+        let elapsed = Self.effectiveElapsed(completed: accumulatedDuration, current: current)
+        if elapsed.rounded(.down) > previous.rounded(.down) {
+            state = .recording(elapsed: elapsed)
+        }
+        return Self.nextTimerDelay(elapsed: elapsed)
+    }
+
+    nonisolated static func nextTimerDelay(elapsed: TimeInterval) -> TimeInterval {
+        guard elapsed.isFinite, elapsed >= 0 else { return 1 }
+        return max(0.1, 1 - elapsed.truncatingRemainder(dividingBy: 1))
     }
 
     private func prepareSessionDirectory() throws {

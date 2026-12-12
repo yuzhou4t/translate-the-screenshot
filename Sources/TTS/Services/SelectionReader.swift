@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 
@@ -26,27 +27,20 @@ final class SelectionReader {
     }
 
     func readSelectedText() async throws -> String {
-        let hasAccessibilityPermission = permissionManager.isAccessibilityTrusted
-
-        if hasAccessibilityPermission,
-           let selectedText = readWithAccessibility(),
-           !selectedText.isEmpty {
-            return selectedText
-        }
-
-        if !hasAccessibilityPermission {
+        try Task.checkCancellation()
+        guard permissionManager.isAccessibilityTrusted else {
             permissionManager.openAccessibilityPromptIfNeeded()
+            throw SelectionReaderError.accessibilityPermissionMissing
         }
-
-        let copiedText: String
-        do {
-            copiedText = try await clipboardManager.readTextByCopyingSelection()
-        } catch {
-            if !hasAccessibilityPermission {
-                throw SelectionReaderError.accessibilityPermissionMissing
-            }
-            throw error
+        let originalApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let text = await Task.detached(priority: .userInitiated) { Self.readWithAccessibility() }.value
+        try Task.checkCancellation()
+        // Never send the fallback copy shortcut to a different app after an AX timeout.
+        guard originalApp == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            throw SelectionReaderError.emptySelection
         }
+        if let text, !text.isEmpty { return text }
+        let copiedText = try await clipboardManager.readTextByCopyingSelection()
 
         guard !copiedText.isEmpty else {
             throw SelectionReaderError.emptySelection
@@ -55,7 +49,7 @@ final class SelectionReader {
         return copiedText
     }
 
-    private func readWithAccessibility() -> String? {
+    private nonisolated static func readWithAccessibility() -> String? {
         let systemWideElement = AXUIElementCreateSystemWide()
         var focusedObject: AnyObject?
         let focusedResult = AXUIElementCopyAttributeValue(
@@ -65,13 +59,15 @@ final class SelectionReader {
         )
 
         guard focusedResult == .success,
-              let focusedElement = focusedObject else {
+              let focusedObject, CFGetTypeID(focusedObject) == AXUIElementGetTypeID() else {
             return nil
         }
 
+        let focusedElement = focusedObject as! AXUIElement
+        AXUIElementSetMessagingTimeout(focusedElement, 0.35)
         var selectedTextObject: AnyObject?
         let selectedTextResult = AXUIElementCopyAttributeValue(
-            focusedElement as! AXUIElement,
+            focusedElement,
             kAXSelectedTextAttribute as CFString,
             &selectedTextObject
         )

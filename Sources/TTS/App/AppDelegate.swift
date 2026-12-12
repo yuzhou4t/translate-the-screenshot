@@ -23,7 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--show-usage-history") {
             services.aiUsageHistoryWindowController.show()
         }
-        ScreenshotArtifactRetention.pruneExpiredOverlayArtifacts()
+        Task.detached(priority: .utility) {
+            ScreenshotArtifactRetention.pruneExpiredOverlayArtifacts()
+        }
         scheduleTranslationWarmUp()
     }
 
