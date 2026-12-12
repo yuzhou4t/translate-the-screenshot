@@ -63,14 +63,12 @@ final class ImageOverlayTranslationWindowController: NSObject, NSWindowDelegate 
 
     func showVolcengineTranslation(
         originalImage: NSImage,
-        imageURL: URL,
         onUseLocalFallback: @escaping () -> Void
     ) {
         cancelProcessingAction = nil
         ensureWindow(title: "火山图片翻译 Beta")
         viewModel.configureVolcengineTranslation(
             originalImage: originalImage,
-            imageURL: imageURL,
             onUseLocalFallback: onUseLocalFallback
         )
         NSApp.activate(ignoringOtherApps: true)
@@ -187,7 +185,6 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
     private let openVolcengineSettingsAction: () -> Void
     private var translationTask: Task<Void, Never>?
     private var activeRequestID: UUID?
-    private var volcengineImageURL: URL?
     private var useLocalFallbackAction: (() -> Void)?
     #if canImport(Translation)
     private var appleTranslationCoordinatorStorage: AnyObject?
@@ -366,7 +363,7 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
             !isTranslating &&
             volcengineResultImage == nil &&
             policyStore.snapshot.remainingCount > 0 &&
-            volcengineImageURL != nil
+            session != nil
     }
 
     var canUseLocalFallback: Bool {
@@ -452,7 +449,6 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
 
     func configureVolcengineTranslation(
         originalImage: NSImage,
-        imageURL: URL,
         onUseLocalFallback: @escaping () -> Void
     ) {
         configureProgress(
@@ -460,7 +456,6 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
             message: "正在上传并生成整图译文..."
         )
         workflow = .volcengine
-        volcengineImageURL = imageURL
         useLocalFallbackAction = onUseLocalFallback
         progressStage = "火山云端"
         startVolcengineTranslation()
@@ -719,7 +714,11 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
 
     private func startVolcengineTranslation() {
         guard workflow == .volcengine,
-              let imageURL = volcengineImageURL else {
+              let image = session?.originalImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return
+        }
+        guard policyStore.hasUploadConsent else {
+            status("截图上传授权已撤销，请重新发起火山图片翻译。", isError: true)
             return
         }
 
@@ -744,10 +743,7 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
                 let provider = try providerRegistry.makeVolcengineImageTranslationProvider()
                 let billingRange = Self.currentVolcengineBillingDateRange()
                 let preparationTask = Task.detached(priority: .userInitiated) {
-                    let originalData = try Data(contentsOf: imageURL)
-                    return try VolcengineImagePayloadEncoder.encode(
-                        originalData: originalData
-                    )
+                    try VolcengineImagePayloadEncoder.encode(image: image)
                 }
                 let usageTask = Task.detached(priority: .userInitiated) {
                     do {
@@ -779,6 +775,10 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
                 }
                 try Task.checkCancellation()
 
+                guard activeRequestID == requestID else { return }
+                guard policyStore.hasUploadConsent else {
+                    throw TranslationProviderError.providerMessage("截图上传授权已撤销。")
+                }
                 let usage = try policyStore.reserveSubmission(
                     accountSubmittedCount: accountUsage
                 )
@@ -1159,7 +1159,6 @@ private final class ImageOverlayTranslationViewModel: ObservableObject {
     private func clearVolcengineState(keepOriginalSession: Bool) {
         volcengineResultImage = nil
         volcengineTextBlocks = []
-        volcengineImageURL = nil
         useLocalFallbackAction = nil
         if !keepOriginalSession {
             session = nil

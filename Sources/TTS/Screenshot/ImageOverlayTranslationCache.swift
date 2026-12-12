@@ -10,6 +10,8 @@ actor ImageOverlayTranslationCache {
         var providerID: String
         var modelName: String
         var translationMode: TranslationMode
+        var role: OverlaySegmentRole = .unknown
+        var lines: [String] = []
     }
 
     struct Entry: Equatable {
@@ -21,6 +23,7 @@ actor ImageOverlayTranslationCache {
     private var storage: [Key: Entry] = [:]
     private let maximumEntryCount: Int
     private let retentionInterval: TimeInterval
+    private var nextExpiry: Date?
 
     init(
         maximumEntryCount: Int = defaultMaximumEntryCount,
@@ -61,12 +64,13 @@ actor ImageOverlayTranslationCache {
         for key: Key
     ) {
         let cleanedText = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanedText.isEmpty else {
+        guard retentionInterval > 0, !cleanedText.isEmpty else {
             return
         }
 
         let now = Date()
         removeExpiredEntries(now: now)
+        if storage.isEmpty { nextExpiry = now.addingTimeInterval(retentionInterval) }
         storage[key] = Entry(
             translatedText: cleanedText,
             lineTranslations: lineTranslations,
@@ -76,12 +80,12 @@ actor ImageOverlayTranslationCache {
     }
 
     private func removeExpiredEntries(now: Date) {
-        guard retentionInterval > 0 else {
-            storage.removeAll()
-            return
-        }
+        // Hits extend the TTL. The earliest possible expiry is a lower bound, so
+        // normal lookups only touch the requested keys and never copy the table.
+        guard let nextExpiry, now >= nextExpiry else { return }
         let cutoff = now.addingTimeInterval(-retentionInterval)
-        storage = storage.filter { $0.value.timestamp >= cutoff }
+        storage = storage.filter { $0.value.timestamp > cutoff }
+        self.nextExpiry = storage.values.lazy.map(\.timestamp).min()?.addingTimeInterval(retentionInterval)
     }
 
     private func removeLeastRecentlyUsedEntriesIfNeeded() {

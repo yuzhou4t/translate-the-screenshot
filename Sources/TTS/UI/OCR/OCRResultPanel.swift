@@ -28,9 +28,9 @@ final class OCRResultPanel {
         show(state: .loading, near: point)
     }
 
-    func showResult(_ result: OCRResult, imageURL: URL, near point: NSPoint) {
+    func showResult(_ result: OCRResult, sourceName: String, near point: NSPoint) {
         currentCancelAction = nil
-        show(state: .result(result, imageURL: imageURL), near: point)
+        show(state: .result(result, sourceName: sourceName), near: point)
     }
 
     func showError(_ message: String, near point: NSPoint) {
@@ -186,7 +186,7 @@ final class OCRResultPanel {
 
 private enum OCRResultPanelState: Equatable {
     case loading
-    case result(OCRResult, imageURL: URL)
+    case result(OCRResult, sourceName: String)
     case error(String)
 }
 
@@ -215,8 +215,8 @@ private struct OCRResultView: View {
             switch state {
             case .loading:
                 loadingView
-            case .result(let result, let imageURL):
-                resultView(result, imageURL: imageURL)
+            case .result(let result, let sourceName):
+                resultView(result, sourceName: sourceName)
             case .error(let message):
                 errorView(message)
             }
@@ -279,7 +279,7 @@ private struct OCRResultView: View {
         }
     }
 
-    private func resultView(_ result: OCRResult, imageURL: URL) -> some View {
+    private func resultView(_ result: OCRResult, sourceName: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("置信度 \(Int(result.confidence * 100))%")
@@ -363,7 +363,7 @@ private struct OCRResultView: View {
                 .buttonStyle(TTSPrimaryButtonStyle())
                 .disabled(isAICleaning || isTranslating || preferredTranslationInput(for: result).isEmpty)
 
-                Text(imageURL.lastPathComponent)
+                Text(sourceName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

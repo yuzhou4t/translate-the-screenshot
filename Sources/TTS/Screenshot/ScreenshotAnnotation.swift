@@ -51,24 +51,18 @@ struct ScreenshotAnnotationRenderer {
         annotations: [ScreenshotAnnotation],
         logicalSize: CGSize? = nil
     ) -> CGImage? {
+        // Moving/resizing a fresh selection already gives us the exact cropped pixels.
+        guard !annotations.isEmpty else { return baseImage }
         let width = baseImage.width
         let height = baseImage.height
-        guard width > 0, height > 0,
-              let bitmap = NSBitmapImageRep(
-                  bitmapDataPlanes: nil,
-                  pixelsWide: width,
-                  pixelsHigh: height,
-                  bitsPerSample: 8,
-                  samplesPerPixel: 4,
-                  hasAlpha: true,
-                  isPlanar: false,
-                  colorSpaceName: .deviceRGB,
-                  bytesPerRow: 0,
-                  bitsPerPixel: 0
-              ),
-              let graphicsContext = NSGraphicsContext(bitmapImageRep: bitmap) else {
-            return nil
-        }
+        // Match the native 32-bit screenshot format. Drawing directly to the bitmap
+        // avoids AppKit's extra color conversion and full-size bitmap extraction.
+        guard let bitmap = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        ) else { return nil }
+        let graphicsContext = NSGraphicsContext(cgContext: bitmap, flipped: false)
 
         let canvasSize = CGSize(width: width, height: height)
         let displaySize = validLogicalSize(logicalSize) ?? canvasSize
@@ -77,30 +71,23 @@ struct ScreenshotAnnotationRenderer {
             canvasSize.height / displaySize.height
         )
         let bounds = CGRect(origin: .zero, size: canvasSize)
-        let sourceImage = NSImage(cgImage: baseImage, size: canvasSize)
+        bitmap.setBlendMode(.copy)
+        bitmap.draw(baseImage, in: bounds)
+        bitmap.setBlendMode(.normal)
 
         NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = graphicsContext
-        graphicsContext.imageInterpolation = .high
-        sourceImage.draw(
-            in: bounds,
-            from: .zero,
-            operation: .copy,
-            fraction: 1,
-            respectFlipped: false,
-            hints: nil
-        )
-
         for annotation in annotations {
             guard case let .mosaic(start, end) = annotation else {
                 continue
             }
-            drawMosaic(
-                sourceImage: sourceImage,
+            guard drawMosaic(
+                sourceImage: NSImage(cgImage: baseImage, size: canvasSize),
                 in: imageRect(start: start, end: end, canvasSize: canvasSize),
                 graphicsContext: graphicsContext,
                 blockSize: 12 * pixelScale
-            )
+            ) else { return nil } // Never export the original pixels if redaction failed.
         }
 
         for annotation in annotations {
@@ -128,9 +115,7 @@ struct ScreenshotAnnotationRenderer {
             }
         }
 
-        graphicsContext.flushGraphics()
-        NSGraphicsContext.restoreGraphicsState()
-        return bitmap.cgImage
+        return bitmap.makeImage()
     }
 
     private static func drawRectangle(_ rect: CGRect, canvasSize: CGSize) {
@@ -228,9 +213,9 @@ struct ScreenshotAnnotationRenderer {
         in rect: CGRect,
         graphicsContext: NSGraphicsContext,
         blockSize: CGFloat
-    ) {
+    ) -> Bool {
         guard rect.width >= 1, rect.height >= 1 else {
-            return
+            return false
         }
 
         let sampleWidth = max(1, Int(ceil(rect.width / blockSize)))
@@ -248,7 +233,7 @@ struct ScreenshotAnnotationRenderer {
             bitsPerPixel: 0
         ),
         let sampleContext = NSGraphicsContext(bitmapImageRep: sampleBitmap) else {
-            return
+            return false
         }
 
         NSGraphicsContext.saveGraphicsState()
@@ -266,7 +251,7 @@ struct ScreenshotAnnotationRenderer {
         NSGraphicsContext.restoreGraphicsState()
 
         guard let sampleCGImage = sampleBitmap.cgImage else {
-            return
+            return false
         }
         let sampleImage = NSImage(
             cgImage: sampleCGImage,
@@ -283,6 +268,7 @@ struct ScreenshotAnnotationRenderer {
             hints: nil
         )
         graphicsContext.imageInterpolation = previousInterpolation
+        return true
     }
 
     private static func validLogicalSize(_ size: CGSize?) -> CGSize? {

@@ -69,7 +69,7 @@ struct ImageOverlayBatchTranslator: Sendable {
         translationMode: TranslationMode = .imageOverlay,
         fallbackUsed: Bool = false
     ) async -> [ImageOverlayTranslationResult] {
-        guard !segments.isEmpty else {
+        guard !Task.isCancelled, !segments.isEmpty else {
             return []
         }
 
@@ -82,7 +82,9 @@ struct ImageOverlayBatchTranslator: Sendable {
                     targetLanguage: targetLanguage,
                     providerID: provider.id.rawValue,
                     modelName: normalizedModel,
-                    translationMode: translationMode
+                    translationMode: translationMode,
+                    role: segment.role,
+                    lines: segment.lines.map(\.text)
                 )
             )
         }
@@ -133,6 +135,7 @@ struct ImageOverlayBatchTranslator: Sendable {
             return segments.compactMap { resultsBySegmentID[$0.id] }
         }
 
+        guard !Task.isCancelled else { return [] }
         let translatedMisses: [ImageOverlayTranslationResult]
         if let batchProvider = provider as? any IdentifiedBatchTranslationProvider {
             translatedMisses = await translateWithIdentifiedBatchProvider(
@@ -162,6 +165,7 @@ struct ImageOverlayBatchTranslator: Sendable {
             )
         }
 
+        guard !Task.isCancelled else { return [] }
         var translatedByKey: [ImageOverlayTranslationCache.Key: ImageOverlayTranslationResult] = [:]
         let missedContextBySegmentID = Dictionary(
             uniqueKeysWithValues: missedContexts.map { ($0.segment.id, $0) }
@@ -303,6 +307,7 @@ struct ImageOverlayBatchTranslator: Sendable {
         var shouldAbortRemainingBatches = false
 
         for (index, batch) in batches.enumerated() {
+            guard !Task.isCancelled else { return [] }
             if shouldAbortRemainingBatches {
                 output.append(contentsOf: failureResults(
                     for: batch,
@@ -380,6 +385,7 @@ struct ImageOverlayBatchTranslator: Sendable {
         output.reserveCapacity(segments.count)
 
         for segment in segments {
+            guard !Task.isCancelled else { return [] }
             let request = TranslationRequest(
                 text: segment.sourceText,
                 sourceLanguage: nil,

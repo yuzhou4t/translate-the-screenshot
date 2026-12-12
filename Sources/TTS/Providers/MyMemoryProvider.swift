@@ -16,7 +16,7 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
     }
 
     func translate(_ request: TranslationRequest) async throws -> TranslationResponse {
-        guard Data(request.text.utf8).count <= Self.maximumTextBytes else {
+        guard request.text.utf8.count <= Self.maximumTextBytes else {
             throw TranslationProviderError.providerMessage("MyMemory 免费接口单次最多支持约 500 bytes 文本，请选短一点再试。")
         }
 
@@ -50,6 +50,7 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
         output.reserveCapacity(items.count)
 
         for payload in payloads {
+            try Task.checkCancellation()
             let translatedText = try await requestTranslation(
                 payload.query,
                 sourceLanguage: sourceLanguageCode,
@@ -100,12 +101,12 @@ struct MyMemoryProvider: IdentifiedBatchTranslationProvider {
 
             let entry = BatchEntry(index: index, id: id)
             let fragment = framedText(text, for: entry)
-            guard Data(fragment.utf8).count <= maximumTextBytes else {
+            guard fragment.utf8.count <= maximumTextBytes else {
                 continue
             }
 
             let candidate = (currentFragments + [fragment]).joined(separator: "\n")
-            if Data(candidate.utf8).count > maximumTextBytes {
+            if candidate.utf8.count > maximumTextBytes {
                 flushCurrentPayload()
             }
 

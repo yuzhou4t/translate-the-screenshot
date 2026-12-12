@@ -37,11 +37,7 @@ final class TranslationService {
             throw TranslationServiceError.emptyText
         }
 
-        let requestedTargetLanguage = targetLanguage?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTargetLanguage = requestedTargetLanguage?.isEmpty == false
-            ? requestedTargetLanguage!
-            : providerFactory.targetLanguage
+        let finalTargetLanguage = resolvedTargetLanguage(targetLanguage)
         let finalTranslationMode = translationMode ?? providerFactory.defaultTranslationMode
         let finalSourceLanguage = sourceLanguage ?? providerFactory.sourceLanguage
 
@@ -65,8 +61,7 @@ final class TranslationService {
     ) async throws -> TranslationHistoryItem {
         let finalTranslationMode = translationMode ?? providerFactory.defaultTranslationMode
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTargetLanguage = targetLanguage?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalTargetLanguage = resolvedTargetLanguage(targetLanguage)
         let response = try await translateTextOnly(
             trimmedText,
             sourceLanguage: sourceLanguage,
@@ -79,9 +74,7 @@ final class TranslationService {
             translatedText: response.translatedText,
             providerID: response.providerID,
             sourceLanguage: response.detectedSourceLanguage,
-            targetLanguage: finalTargetLanguage?.isEmpty == false
-                ? finalTargetLanguage!
-                : providerFactory.targetLanguage,
+            targetLanguage: finalTargetLanguage,
             createdAt: Date(),
             mode: mode,
             translationMode: finalTranslationMode
@@ -90,19 +83,25 @@ final class TranslationService {
         return item
     }
 
+    private func resolvedTargetLanguage(_ requested: String?) -> String {
+        let target = requested?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return target.isEmpty ? providerFactory.targetLanguage : target
+    }
+
     func translateImageOverlaySegments(
         _ segments: [OverlaySegment],
         targetLanguage: String? = nil
     ) async throws -> [ImageOverlayTranslationResult] {
-        var output: [ImageOverlayTranslationResult] = []
+        var batches = [Int: [ImageOverlayTranslationResult]]()
         for try await event in translateImageOverlaySegmentsIncrementally(
             segments,
             targetLanguage: targetLanguage,
             batchSize: 6
         ) {
-            output.append(contentsOf: event.results)
+            batches[event.batchIndex] = event.results
         }
-        return output
+        try Task.checkCancellation()
+        return batches.keys.sorted().flatMap { batches[$0] ?? [] }
     }
 
     func translateImageOverlaySegmentsIncrementally(
@@ -123,54 +122,27 @@ final class TranslationService {
                         from: validSegments,
                         batchSize: batchSize
                     )
-                    let maximumConcurrentBatches = min(2, batches.count)
+                    let target = resolvedTargetLanguage(targetLanguage)
+                    let plan = try resolveProviderPlan(scenario: .imageOverlay, translationMode: .imageOverlay)
                     try await withThrowingTaskGroup(of: ImageOverlayTranslationBatchEvent.self) { group in
-                        var nextBatchIndex = 0
-
-                        while nextBatchIndex < maximumConcurrentBatches {
-                            let index = nextBatchIndex
-                            let batch = batches[index]
-                            nextBatchIndex += 1
-                            group.addTask { [weak self] in
-                                guard let self else {
-                                    throw CancellationError()
-                                }
+                        // Bound parallel calls to two. Drain one before scheduling a replacement.
+                        for (index, batch) in batches.enumerated() {
+                            if index >= 2, let event = try await group.next() {
+                                continuation.yield(event)
+                            }
+                            try Task.checkCancellation()
+                            group.addTask { [self] in
                                 try Task.checkCancellation()
-                                let results = try await self.translateImageOverlaySegmentBatch(
-                                    batch,
-                                    targetLanguage: targetLanguage
+                                let results = try await translateImageOverlaySegmentBatch(
+                                    batch, targetLanguage: target, providerPlan: plan
                                 )
                                 return ImageOverlayTranslationBatchEvent(
-                                    batchIndex: index,
-                                    batchCount: batches.count,
-                                    results: results
+                                    batchIndex: index, batchCount: batches.count, results: results
                                 )
                             }
                         }
-
-                        while let event = try await group.next() {
+                        for try await event in group {
                             continuation.yield(event)
-
-                            if nextBatchIndex < batches.count {
-                                let index = nextBatchIndex
-                                let batch = batches[index]
-                                nextBatchIndex += 1
-                                group.addTask { [weak self] in
-                                    guard let self else {
-                                        throw CancellationError()
-                                    }
-                                    try Task.checkCancellation()
-                                    let results = try await self.translateImageOverlaySegmentBatch(
-                                        batch,
-                                        targetLanguage: targetLanguage
-                                    )
-                                    return ImageOverlayTranslationBatchEvent(
-                                        batchIndex: index,
-                                        batchCount: batches.count,
-                                        results: results
-                                    )
-                                }
-                            }
                         }
                     }
                     continuation.finish()
@@ -186,27 +158,14 @@ final class TranslationService {
     }
 
     private func translateImageOverlaySegmentBatch(
-        _ segments: [OverlaySegment],
-        targetLanguage: String? = nil
+        _ validSegments: [OverlaySegment],
+        targetLanguage: String,
+        providerPlan: ResolvedScenarioProviderPlan
     ) async throws -> [ImageOverlayTranslationResult] {
-        let validSegments = segments.filter { !$0.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !validSegments.isEmpty else {
-            return []
-        }
-
-        let requestedTargetLanguage = targetLanguage?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTargetLanguage = requestedTargetLanguage?.isEmpty == false
-            ? requestedTargetLanguage!
-            : providerFactory.targetLanguage
-        let providerPlan = try resolveProviderPlan(
-            scenario: .imageOverlay,
-            translationMode: .imageOverlay
-        )
-
+        try Task.checkCancellation()
         let primaryResults = await translateImageOverlayBatch(
             validSegments,
-            targetLanguage: finalTargetLanguage,
+            targetLanguage: targetLanguage,
             config: providerPlan.primaryConfig,
             modelOverride: providerPlan.primaryModelOverride,
             fallbackUsed: false,
@@ -214,6 +173,7 @@ final class TranslationService {
             attemptLabel: "primary"
         )
 
+        try Task.checkCancellation()
         let failedSegmentIDs = Set(
             primaryResults
                 .filter { $0.status == .failed }
@@ -247,7 +207,7 @@ final class TranslationService {
 
         let fallbackResults = await translateImageOverlayBatch(
             failedSegments,
-            targetLanguage: finalTargetLanguage,
+            targetLanguage: targetLanguage,
             config: fallbackPlan.config,
             modelOverride: fallbackPlan.modelOverride,
             fallbackUsed: true,
@@ -255,6 +215,7 @@ final class TranslationService {
             attemptLabel: "fallback"
         )
 
+        try Task.checkCancellation()
         let fallbackByID = Dictionary(uniqueKeysWithValues: fallbackResults.map { ($0.segmentID, $0) })
         let finalized = primaryResults.map { result in
             guard result.status == .failed,
@@ -276,6 +237,7 @@ final class TranslationService {
         _ request: TranslationRequest,
         scenario: TranslationScenario
     ) async throws -> TranslationResponse {
+        try Task.checkCancellation()
         let providerPlan = try resolveProviderPlan(
             scenario: scenario,
             translationMode: request.translationMode
@@ -294,6 +256,7 @@ final class TranslationService {
                 scenario: scenario
             )
         } catch {
+            try Self.propagateCancellation(error)
             let firstKind = classify(error)
             failureKinds.append(firstKind)
 
@@ -318,6 +281,7 @@ final class TranslationService {
                         scenario: scenario
                     )
                 } catch {
+                    try Self.propagateCancellation(error)
                     failureKinds.append(classify(error))
                 }
             }
@@ -331,6 +295,12 @@ final class TranslationService {
         )
     }
 
+    private static func propagateCancellation(_ error: any Error) throws {
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+            throw CancellationError()
+        }
+    }
+
     private func runAttempt(
         _ request: TranslationRequest,
         config: ProviderConfig,
@@ -339,6 +309,7 @@ final class TranslationService {
         note: String,
         scenario: TranslationScenario
     ) async throws -> TranslationResponse {
+        try Task.checkCancellation()
         let adjustedConfig = tunedProviderConfig(config, for: scenario)
         let providerLabel = adjustedConfig.displayName
         let modelLabel = modelOverride ?? adjustedConfig.model ?? "-"
@@ -347,10 +318,12 @@ final class TranslationService {
         let provider = try providerFactory.makeProvider(config: adjustedConfig, modelOverride: modelOverride)
         do {
             let response = try await provider.translate(request)
+            try Task.checkCancellation()
             print("translation provider success[\(attemptNumber)]: provider=\(providerLabel)")
             return response
         } catch {
-            print("translation provider failed[\(attemptNumber)]: provider=\(providerLabel), kind=\(classify(error).rawValue), reason=\(error.localizedDescription)")
+            try Self.propagateCancellation(error)
+            print("translation provider failed[\(attemptNumber)]: provider=\(providerLabel), kind=\(classify(error).rawValue)")
             throw error
         }
     }
