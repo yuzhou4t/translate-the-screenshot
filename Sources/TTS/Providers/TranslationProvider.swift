@@ -35,6 +35,7 @@ protocol PromptCompletionProvider: TranslationProvider {
 
 enum TranslationProviderError: LocalizedError {
     case missingAPIKey
+    case textTooLong(maxBytes: Int)
     case invalidEndpoint
     case invalidResponse
     case invalidTranslation(String)
@@ -46,6 +47,8 @@ enum TranslationProviderError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .textTooLong(let maxBytes):
+            "MyMemory 单次最多支持 \(maxBytes) 字节。请缩短选中文字，或在设置中切换翻译服务。"
         case .missingAPIKey:
             "缺少 API Key。请在 tts 设置中填写。"
         case .invalidEndpoint:
@@ -80,6 +83,8 @@ final class TranslationProviderFactory {
         self.configurationStore = configurationStore
         self.providerRegistry = providerRegistry
     }
+
+    var translationDirection: TranslationDirection { configurationStore.translationDirection }
 
     var targetLanguage: String {
         configurationStore.targetLanguage

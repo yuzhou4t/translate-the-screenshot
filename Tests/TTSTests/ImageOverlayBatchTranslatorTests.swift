@@ -144,3 +144,59 @@ private func testSegment(
         shouldTranslate: true
     )
 }
+
+#if canImport(Testing)
+import Testing
+
+@Suite("Overlay cache and cancellation")
+struct OverlayCacheTests {
+    @Test func cachedLinesMatchTheCurrentLayout() async {
+        let recorder = SingleTranslationRecorder()
+        let provider = PartialIdentifiedBatchProvider(recorder: recorder)
+        let translator = ImageOverlayBatchTranslator(cache: ImageOverlayTranslationCache())
+        var segment = testSegment(id: "same", text: "First sentence")
+        _ = await translator.translate(segments: [segment], targetLanguage: "en", provider: provider, modelName: "")
+        segment.lines = ["First", "sentence"].enumerated().map { i, text in
+            TextLine(id: String(i), atoms: [], text: text, boundingBox: .zero,
+                     baselineY: 0, averageHeight: 0, readingOrder: i)
+        }
+        let updated = await translator.translate(segments: [segment], targetLanguage: "en",
+                                                 provider: provider, modelName: "")
+        #expect(updated.first?.lineTranslations.count == 2)
+    }
+
+    @Test func expiredEntriesCannotBeRead() async throws {
+        let key = ImageOverlayTranslationCache.Key(sourceText: "sample", targetLanguage: "zh-CN",
+            providerID: "test", modelName: "local", translationMode: .imageOverlay)
+        let cache = ImageOverlayTranslationCache(retentionInterval: 0.001)
+        await cache.insert(translatedText: "示例", lineTranslations: [], for: key)
+        try await Task.sleep(for: .milliseconds(10))
+        #expect(await cache.values(for: [key]).isEmpty)
+        #expect(await cache.value(for: key) == nil)
+    }
+
+    @Test func cancellingStopsSequentialCalls() async {
+        let recorder = SingleTranslationRecorder()
+        let provider = CancelOnFirstTranslation(recorder: recorder)
+        let translator = ImageOverlayBatchTranslator(cache: ImageOverlayTranslationCache())
+        let segments = ["One", "Two", "Three"].map { testSegment(id: $0, text: $0) }
+        let results = await Task {
+            await translator.translate(segments: segments, targetLanguage: "zh-CN", provider: provider, modelName: "")
+        }.value
+        #expect(await recorder.texts == ["One"])
+        #expect(results.isEmpty)
+    }
+}
+
+private struct CancelOnFirstTranslation: TranslationProvider {
+    let id: TranslationProviderID = .myMemory
+    let displayName = "Cancellation test provider"
+    let recorder: SingleTranslationRecorder
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResponse {
+        await recorder.append(request.text)
+        withUnsafeCurrentTask { $0?.cancel() }
+        throw CancellationError()
+    }
+}
+#endif

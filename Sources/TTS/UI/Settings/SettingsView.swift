@@ -458,6 +458,8 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if config.type == .myMemory {
+                SettingsInfoRow(title: "无需 API Key", message: "选中的文字会发送到 MyMemory 在线翻译。每次最多 500 字节，敏感内容请使用本地翻译。", systemImage: "globe")
             } else {
                 SettingsField(title: "Endpoint", placeholder: "https://...", text: $viewModel.endpoint)
                 SettingsField(
@@ -469,24 +471,55 @@ struct SettingsView: View {
                 ModelSuggestionPicker(
                     title: "常用模型",
                     providerID: config.id,
-                    modelName: $viewModel.model
+                    modelName: $viewModel.model,
+                    remoteModels: viewModel.remoteModels
                 )
 
-                SettingsField(
-                    title: config.id == .volcengine ? "AccessKey ID" : "App ID / SecretId / AccessKeyId",
-                    placeholder: "可选",
-                    text: $viewModel.appID
-                )
-
-                if config.id != .volcengine {
-                    SettingsSecureField(title: "API Key", placeholder: "保存在 macOS Keychain", text: $viewModel.apiKey)
+                if viewModel.supportsModelDiscovery {
+                    HStack {
+                        Button(viewModel.isCheckingProvider ? "连接中…" : "从服务商获取模型") {
+                            Task { await viewModel.fetchModels() }
+                        }
+                        Button("测试连接（少量 API 用量）") {
+                            Task { await viewModel.testConnection() }
+                        }
+                    }
+                    .disabled(viewModel.isCheckingProvider)
+                    Text("内置模型更新于 2026-11-04；获取列表使用当前地址和 Key，实际可用性以连接测试为准。也可直接输入模型 ID。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
-                SettingsSecureField(
-                    title: config.id == .volcengine ? "Secret Access Key" : "Secret Key",
-                    placeholder: "保存在 macOS Keychain",
-                    text: $viewModel.secretKey
-                )
+                if config.id == .openAICompatible {
+                    Button("使用 OpenAI 官方地址与推荐模型") {
+                        viewModel.endpoint = "https://api.openai.com/v1/chat/completions"
+                        viewModel.model = "gpt-6-luna"
+                    }
+                    Text("OpenAI Platform 的 API Key 在下方填写，保存后设为默认即可使用；API 按量计费，与 ChatGPT 订阅分开。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if config.usesSecretKey {
+                    SettingsField(
+                        title: config.id == .volcengine ? "AccessKey ID" : (config.id == .tencent ? "SecretId" : "App ID"),
+                        placeholder: "请填写服务商提供的标识",
+                        text: $viewModel.appID
+                    )
+                }
+                if config.credentialAccount != nil {
+                    if viewModel.credentialsLocked {
+                        Button("解锁已保存密钥") { viewModel.unlockSelectedCredentials() }
+                    }
+                    SettingsSecureField(title: config.credentialLabel, placeholder: "留空保留已保存的密钥", text: $viewModel.apiKey)
+                    HStack {
+                        Button("清空输入") { viewModel.clearAPIKeyInput() }
+                        ConfirmKeyDeletion(title: "删除已保存 \(config.credentialLabel)", service: config.displayName) {
+                            viewModel.deleteSelectedAPIKey()
+                        }
+                    }
+                    .disabled(viewModel.isCheckingProvider)
+                }
             }
 
             SettingsControlRow(title: "请求超时") {
@@ -680,7 +713,7 @@ struct SettingsView: View {
                 )
                 SettingsInfoRow(
                     title: "API Key",
-                    message: "API Key、AccessKey Secret 等凭据只保存在 macOS Keychain；旧版 UserDefaults 明文缓存会在首次读取时迁移并删除。",
+                    message: "新密钥保存到 macOS 钥匙串。旧版明文缓存会在授权读取或保存成功后清除。",
                     systemImage: "key"
                 )
 
@@ -831,6 +864,23 @@ private struct SettingsField: View {
     }
 }
 
+struct ConfirmKeyDeletion: View {
+    let title: String
+    let service: String
+    let action: () -> Void
+    @State private var isConfirming = false
+
+    var body: some View {
+        Button(title, role: .destructive) { isConfirming = true }
+            .alert("删除 \(service) 的已保存密钥？", isPresented: $isConfirming) {
+                Button("取消", role: .cancel) {}
+                Button("删除", role: .destructive, action: action)
+            } message: {
+                Text("只删除 TTS 保存的这项密钥，不会撤销服务商平台上的密钥。")
+            }
+    }
+}
+
 struct SettingsSecureField: View {
     var title: String
     var placeholder: String
@@ -897,9 +947,10 @@ private struct ModelSuggestionPicker: View {
     var title: String
     var providerID: TranslationProviderID
     @Binding var modelName: String
+    var remoteModels: [ModelSuggestion] = []
 
     private var suggestions: [ModelSuggestion] {
-        providerID.suggestedModels
+        remoteModels.isEmpty ? providerID.suggestedModels : remoteModels
     }
 
     var body: some View {
@@ -1041,11 +1092,15 @@ final class SettingsViewModel: ObservableObject {
     @Published var providerConfigs: [ProviderConfig] = []
     @Published var defaultProviderID: TranslationProviderID
     @Published var selectedProviderID: TranslationProviderID?
-    @Published var endpoint = ""
+    @Published var credentialsLocked = false
+    @Published var remoteModels: [ModelSuggestion] = []
+    @Published var isCheckingProvider = false
+    @Published var endpoint = "" { didSet { remoteModels = [] } }
     @Published var model = ""
     @Published var appID = ""
-    @Published var apiKey = ""
-    @Published var secretKey = ""
+    @Published var apiKey = "" {
+        didSet { if apiKey != oldValue && !remoteModels.isEmpty { remoteModels = [] } }
+    }
     @Published var timeout: Double = 30
     @Published var fallbackEnabled = false
     @Published var fallbackProviderID: TranslationProviderID?
@@ -1227,6 +1282,97 @@ final class SettingsViewModel: ObservableObject {
         status("fallback 设置已保存。", isError: false)
     }
 
+    var supportsModelDiscovery: Bool {
+        guard let id = selectedProviderID else { return false }
+        return [.openAICompatible, .glm4Flash, .siliconFlow, .deepSeek, .gemini].contains(id)
+    }
+
+    private func connectionFields() throws -> (TranslationProviderID, URL, String) {
+        guard let id = selectedProviderID, supportsModelDiscovery,
+              let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw TranslationProviderError.invalidEndpoint
+        }
+        _ = try OpenAICompatibleProvider.chatEndpoint(url)
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw TranslationProviderError.missingAPIKey }
+        return (id, url, key)
+    }
+
+    private struct ConnectionInput: Equatable {
+        let id: TranslationProviderID?
+        let endpoint: String
+        let key: String
+        let model: String
+    }
+
+    private var connectionInput: ConnectionInput {
+        ConnectionInput(id: selectedProviderID, endpoint: endpoint, key: apiKey, model: model)
+    }
+
+    func fetchModels() async {
+        guard !isCheckingProvider else { return }
+        let input = connectionInput
+        isCheckingProvider = true
+        defer { isCheckingProvider = false }
+        do {
+            let (id, url, key) = try connectionFields()
+            let models = try await ProviderModelCatalog.fetch(providerID: id, endpoint: url, apiKey: key)
+            guard connectionInput == input else { return }
+            remoteModels = models
+            status(models.isEmpty ? "未返回文字模型，可手动填写模型 ID。" : "已获取 \(models.count) 个模型；选择后保存。列表不保证当前账号有调用权限。", isError: models.isEmpty)
+        } catch {
+            guard connectionInput == input else { return }
+            status(error.localizedDescription, isError: true)
+        }
+    }
+
+    func testConnection() async {
+        guard !isCheckingProvider else { return }
+        let input = connectionInput
+        isCheckingProvider = true
+        defer { isCheckingProvider = false }
+        do {
+            let (id, url, key) = try connectionFields()
+            let modelID = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !modelID.isEmpty else {
+                throw TranslationProviderError.providerMessage("请先选择或输入模型。")
+            }
+            let provider: any PromptCompletionProvider = id == .gemini
+                ? GeminiProvider(endpoint: url, model: modelID, apiKey: key, timeout: timeout)
+                : OpenAICompatibleProvider(id: id, endpoint: url, model: modelID, apiKey: key, timeout: timeout)
+            _ = try await provider.complete(systemPrompt: "Reply with only OK.", userPrompt: "Connection test", temperature: 0.2)
+            guard connectionInput == input else { return }
+            status("连接成功：\(modelID)。保存当前服务商后可设为默认。", isError: false)
+        } catch {
+            guard connectionInput == input else { return }
+            status(error.localizedDescription, isError: true)
+        }
+    }
+
+    func clearAPIKeyInput() {
+        apiKey = ""
+        remoteModels = []
+        status("已清空输入。保存时会保留现有密钥。", isError: false)
+    }
+
+    func deleteSelectedAPIKey() {
+        guard var config = selectedProviderConfig, let ref = config.credentialAccount else { return }
+        do {
+            try keychainService.deleteAPIKey(account: ref)
+            if config.secretKey != nil {
+                config.secretKey = nil
+                configurationStore.updateProviderConfig(config)
+                providerConfigs = configurationStore.providerConfigs
+            }
+            apiKey = ""
+            credentialsLocked = false
+            remoteModels = []
+            status("已删除 \(config.displayName) 在 TTS 中保存的密钥。", isError: false)
+        } catch {
+            status(error.localizedDescription, isError: true)
+        }
+    }
+
     func saveSelectedProvider() {
         guard var config = selectedProviderConfig else {
             return
@@ -1254,28 +1400,15 @@ final class SettingsViewModel: ObservableObject {
         config.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? nil
             : appID.trimmingCharacters(in: .whitespacesAndNewlines)
-        config.secretKey = nil
         config.timeout = timeout
 
         do {
-            if let apiKeyRef = config.apiKeyRef {
-                if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    try keychainService.deleteAPIKey(account: apiKeyRef)
-                } else {
-                    try keychainService.saveAPIKey(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: apiKeyRef)
+            if let account = config.credentialAccount {
+                try keychainService.saveIfEntered(apiKey, account: account)
+                if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    config.secretKey = nil
                 }
             }
-
-            let secretKeyAccount = "\(config.id.rawValue).secretKey"
-            if secretKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try keychainService.deleteAPIKey(account: secretKeyAccount)
-            } else {
-                try keychainService.saveAPIKey(
-                    secretKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                    account: secretKeyAccount
-                )
-            }
-
             configurationStore.updateProviderConfig(config)
             reload()
             status("服务商配置已保存。", isError: false)
@@ -1327,12 +1460,13 @@ final class SettingsViewModel: ObservableObject {
     }
 
     private func loadSelectedProviderFields() {
+        remoteModels = []
+        statusMessage = ""
         guard let config = selectedProviderConfig else {
             endpoint = ""
             model = ""
             appID = ""
             apiKey = ""
-            secretKey = ""
             timeout = 30
             return
         }
@@ -1340,14 +1474,25 @@ final class SettingsViewModel: ObservableObject {
         endpoint = config.endpoint?.absoluteString ?? ""
         model = config.model ?? ""
         appID = config.appID ?? ""
-        let secretKeyAccount = "\(config.id.rawValue).secretKey"
-        secretKey = (try? keychainService.loadAPIKey(account: secretKeyAccount)) ?? config.secretKey ?? ""
         timeout = config.timeout
+        loadSelectedCredentials(allowInteraction: false)
+    }
 
-        if let apiKeyRef = config.apiKeyRef {
-            apiKey = (try? keychainService.loadAPIKey(account: apiKeyRef)) ?? ""
-        } else {
-            apiKey = ""
+    func unlockSelectedCredentials() {
+        loadSelectedCredentials(allowInteraction: true)
+    }
+
+    private func loadSelectedCredentials(allowInteraction: Bool) {
+        guard let config = selectedProviderConfig else { return }
+        apiKey = ""
+        credentialsLocked = false
+        guard let account = config.credentialAccount else { return }
+        do {
+            apiKey = try keychainService.loadAPIKey(account: account, allowInteraction: allowInteraction)
+                ?? (config.usesSecretKey ? config.secretKey : nil) ?? ""
+        } catch {
+            credentialsLocked = true
+            if allowInteraction { status(error.localizedDescription, isError: true) }
         }
     }
 

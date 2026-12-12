@@ -4,26 +4,28 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${ROOT_DIR}/App/Info.plist")"
 OUTPUT_DIR="${ROOT_DIR}/build/releases/v${VERSION}"
-APP_DIR="${ROOT_DIR}/build/Release/TTS.app"
+APP_DIR="${ROOT_DIR}/build/distribution/TTS.app"
 ASSET_NAME="TTS-${VERSION}-macOS-universal"
 
-# Distributable builds use an explicit ad hoc signature until Developer ID
-# signing and notarization are configured. Never include local credentials.
+# Never distribute the developer's local signing identity, credentials or configuration.
 TTS_UNIVERSAL=1 TTS_CODESIGN_IDENTITY=- "${ROOT_DIR}/scripts/build_app.sh"
-/usr/bin/lipo "${APP_DIR}/Contents/MacOS/TTS" -verify_arch arm64
-/usr/bin/lipo "${APP_DIR}/Contents/MacOS/TTS" -verify_arch x86_64
-/usr/bin/codesign --verify --deep --strict "${APP_DIR}"
-
-mkdir -p "${OUTPUT_DIR}"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${OUTPUT_DIR}/${ASSET_NAME}.zip"
-cp "${ROOT_DIR}/docs/INSTALL.md" "${OUTPUT_DIR}/INSTALL.md"
-
-STAGING_DIR="$(mktemp -d "${ROOT_DIR}/build/dmg.XXXXXX")"
+STAGING_DIR="$(mktemp -d "${ROOT_DIR}/build/package.XXXXXX")"
 trap 'rm -rf "${STAGING_DIR}"' EXIT
-/usr/bin/ditto "${APP_DIR}" "${STAGING_DIR}/TTS.app"
-ln -s /Applications "${STAGING_DIR}/Applications"
-cp "${ROOT_DIR}/docs/INSTALL.md" "${STAGING_DIR}/安装说明.md"
-/usr/bin/hdiutil create -volname "TTS ${VERSION}" -srcfolder "${STAGING_DIR}" \
-  -ov -format UDZO "${OUTPUT_DIR}/${ASSET_NAME}.dmg"
+mkdir -p "${STAGING_DIR}/image" "${STAGING_DIR}/assets"
+/usr/bin/ditto -c -k --norsrc --keepParent "${APP_DIR}" "${STAGING_DIR}/assets/${ASSET_NAME}.zip"
+cp "${ROOT_DIR}/docs/INSTALL.md" "${STAGING_DIR}/assets/INSTALL.md"
 
+/usr/bin/ditto --norsrc "${APP_DIR}" "${STAGING_DIR}/image/TTS.app"
+ln -s /Applications "${STAGING_DIR}/image/Applications"
+cp "${ROOT_DIR}/docs/INSTALL.md" "${STAGING_DIR}/image/安装说明.md"
+/usr/bin/hdiutil create -volname "TTS ${VERSION}" -srcfolder "${STAGING_DIR}/image" \
+  -format UDZO "${STAGING_DIR}/assets/${ASSET_NAME}.dmg"
+
+(
+  cd "${STAGING_DIR}/assets"
+  /usr/bin/shasum -a 256 "${ASSET_NAME}.dmg" "${ASSET_NAME}.zip" INSTALL.md > SHA256SUMS.txt
+)
+"${ROOT_DIR}/scripts/verify_release.sh" "${STAGING_DIR}/assets"
+mkdir -p "${OUTPUT_DIR}"
+mv "${STAGING_DIR}/assets/"* "${OUTPUT_DIR}/"
 echo "Release assets: ${OUTPUT_DIR}"

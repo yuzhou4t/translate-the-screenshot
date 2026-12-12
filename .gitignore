@@ -16,3 +16,6 @@ xcuserdata/
 # Secrets should stay in Keychain or local environment files.
 .env
 .env.*
+
+# Local Python collector bytecode
+__pycache__/

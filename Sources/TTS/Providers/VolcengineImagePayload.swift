@@ -172,6 +172,10 @@ enum VolcengineImagePayloadEncoder {
             )
         }
 
+        return try encode(image: sourceImage)
+    }
+
+    static func encode(image sourceImage: CGImage) throws -> VolcengineImagePayload {
         try Task.checkCancellation()
         guard var normalizedImage = resizedImage(
             sourceImage,
@@ -286,6 +290,9 @@ enum VolcengineImagePayloadEncoder {
         maximumDimension: Int,
         flattenTransparency: Bool
     ) -> CGImage? {
+        if !flattenTransparency, max(image.width, image.height) <= maximumDimension {
+            return image
+        }
         let scale = min(
             1,
             CGFloat(maximumDimension) / CGFloat(max(image.width, image.height))

@@ -7,6 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D37000000000000000000003 /* cc-switch-usage.sql in Resources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000003 /* cc-switch-usage.sql */; };
+		D37000000000000000000002 /* AIUsageHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000002 /* AIUsageHistoryView.swift */; };
+		D37000000000000000000001 /* AIUsageHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000001 /* AIUsageHistory.swift */; };
+		D37000000000000000000007 /* ProviderModelCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000007 /* ProviderModelCatalog.swift */; };
+		D37000000000000000000008 /* TTSVisualStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000008 /* TTSVisualStyle.swift */; };
+		D37000000000000000000004 /* AIUsageHistoryReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000004 /* AIUsageHistoryReport.swift */; };
+		D37000000000000000000005 /* AIUsageHistoryArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000005 /* AIUsageHistoryArchive.swift */; };
+		D37000000000000000000006 /* AIUsageHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38000000000000000000006 /* AIUsageHistoryStore.swift */; };
+		D36000000000000000000002 /* DesktopAIUsageProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000002 /* DesktopAIUsageProvider.swift */; };
+		D36000000000000000000001 /* DesktopAIUsageCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35000000000000000000001 /* DesktopAIUsageCredentials.swift */; };
 		200000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000001 /* AppDelegate.swift */; };
 		200000000000000000000002 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000002 /* AppServices.swift */; };
 		200000000000000000000003 /* HotkeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000003 /* HotkeyManager.swift */; };
@@ -85,7 +95,6 @@
 		200000000000000000000054 /* ProviderIcon-minimax.svg in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000054 /* ProviderIcon-minimax.svg */; };
 		200000000000000000000055 /* ProviderIcon-antigravity.svg in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000055 /* ProviderIcon-antigravity.svg */; };
 		200000000000000000000056 /* ProviderIcons-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000056 /* ProviderIcons-NOTICE.txt */; };
-		200000000000000000000057 /* AIUsageTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000057 /* AIUsageTokenStore.swift */; };
 		200000000000000000000058 /* TranslationOutputValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000058 /* TranslationOutputValidator.swift */; };
 		200000000000000000000059 /* CodexSubscriptionProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000059 /* CodexSubscriptionProvider.swift */; };
 		20000000000000000000005A /* ScreenRecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000005A /* ScreenRecordingController.swift */; };
@@ -124,6 +133,16 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D38000000000000000000003 /* cc-switch-usage.sql */ = {isa = PBXFileReference; lastKnownFileType = text; path = App/Resources/cc-switch-usage.sql; sourceTree = SOURCE_ROOT; };
+		D38000000000000000000002 /* AIUsageHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/AIUsage/AIUsageHistoryView.swift; sourceTree = "<group>"; };
+		D38000000000000000000001 /* AIUsageHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistory.swift; sourceTree = "<group>"; };
+		D38000000000000000000007 /* ProviderModelCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/ProviderModelCatalog.swift; sourceTree = "<group>"; };
+		D38000000000000000000008 /* TTSVisualStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/Design/TTSVisualStyle.swift; sourceTree = "<group>"; };
+		D38000000000000000000004 /* AIUsageHistoryReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistoryReport.swift; sourceTree = "<group>"; };
+		D38000000000000000000005 /* AIUsageHistoryArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistoryArchive.swift; sourceTree = "<group>"; };
+		D38000000000000000000006 /* AIUsageHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageHistoryStore.swift; sourceTree = "<group>"; };
+		D35000000000000000000002 /* DesktopAIUsageProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/DesktopAIUsageProvider.swift; sourceTree = "<group>"; };
+		D35000000000000000000001 /* DesktopAIUsageCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/DesktopAIUsageCredentials.swift; sourceTree = "<group>"; };
 		100000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppDelegate.swift; sourceTree = "<group>"; };
 		100000000000000000000002 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppServices.swift; sourceTree = "<group>"; };
 		100000000000000000000003 /* HotkeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/HotkeyManager.swift; sourceTree = "<group>"; };
@@ -203,7 +222,6 @@
 		100000000000000000000054 /* ProviderIcon-minimax.svg */ = {isa = PBXFileReference; lastKnownFileType = image.svg; path = App/Resources/ProviderIcon-minimax.svg; sourceTree = SOURCE_ROOT; };
 		100000000000000000000055 /* ProviderIcon-antigravity.svg */ = {isa = PBXFileReference; lastKnownFileType = image.svg; path = App/Resources/ProviderIcon-antigravity.svg; sourceTree = SOURCE_ROOT; };
 		100000000000000000000056 /* ProviderIcons-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = App/Resources/ProviderIcons-NOTICE.txt; sourceTree = SOURCE_ROOT; };
-		100000000000000000000057 /* AIUsageTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIUsage/AIUsageTokenStore.swift; sourceTree = "<group>"; };
 		100000000000000000000058 /* TranslationOutputValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/TranslationOutputValidator.swift; sourceTree = "<group>"; };
 		100000000000000000000059 /* CodexSubscriptionProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/CodexSubscriptionProvider.swift; sourceTree = "<group>"; };
 		10000000000000000000005A /* ScreenRecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenRecording/ScreenRecordingController.swift; sourceTree = "<group>"; };
@@ -253,6 +271,7 @@
 			isa = PBXGroup;
 			children = (
 				10000000000000000000002C /* Info.plist */,
+				D38000000000000000000003 /* cc-switch-usage.sql */,
 				10000000000000000000002D /* AppIcon.icns */,
 				10000000000000000000002E /* MenuBarIconTemplate.png */,
 				100000000000000000000051 /* ProviderIcon-codex.svg */,
@@ -303,12 +322,19 @@
 				10000000000000000000005D /* ScreenRecordingPanels.swift */,
 				10000000000000000000005E /* ScreenRecordingSelection.swift */,
 				100000000000000000000046 /* AIUsageModels.swift */,
+				D38000000000000000000001 /* AIUsageHistory.swift */,
+				D38000000000000000000007 /* ProviderModelCatalog.swift */,
+				D38000000000000000000008 /* TTSVisualStyle.swift */,
+				D38000000000000000000004 /* AIUsageHistoryReport.swift */,
+				D38000000000000000000005 /* AIUsageHistoryArchive.swift */,
+				D38000000000000000000006 /* AIUsageHistoryStore.swift */,
+				D35000000000000000000002 /* DesktopAIUsageProvider.swift */,
+				D35000000000000000000001 /* DesktopAIUsageCredentials.swift */,
 				100000000000000000000047 /* AIUsageSettingsStore.swift */,
 				100000000000000000000048 /* AIUsageRPCProcess.swift */,
 				100000000000000000000049 /* AIUsageProviders.swift */,
 				10000000000000000000004A /* AIUsageProviderRegistry.swift */,
 				10000000000000000000004B /* AIUsageStore.swift */,
-				100000000000000000000057 /* AIUsageTokenStore.swift */,
 				100000000000000000000061 /* CodexAccountSwitching.swift */,
 				10000000000000000000004F /* AntiGravityUsageProvider.swift */,
 				100000000000000000000001 /* AppDelegate.swift */,
@@ -367,6 +393,7 @@
 				100000000000000000000024 /* OCRResultPanel.swift */,
 				10000000000000000000004C /* AIUsagePopoverController.swift */,
 				10000000000000000000004D /* AIUsagePopoverView.swift */,
+				D38000000000000000000002 /* AIUsageHistoryView.swift */,
 				100000000000000000000050 /* AIUsageProviderBrandIcon.swift */,
 				10000000000000000000004E /* AIUsageSettingsView.swift */,
 				100000000000000000000025 /* SettingsView.swift */,
@@ -465,6 +492,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				20000000000000000000002C /* AppIcon.icns in Resources */,
+				D37000000000000000000003 /* cc-switch-usage.sql in Resources */,
 				20000000000000000000002D /* MenuBarIconTemplate.png in Resources */,
 				200000000000000000000051 /* ProviderIcon-codex.svg in Resources */,
 				200000000000000000000052 /* ProviderIcon-grok.svg in Resources */,
@@ -489,12 +517,20 @@
 				20000000000000000000005D /* ScreenRecordingPanels.swift in Sources */,
 				20000000000000000000005E /* ScreenRecordingSelection.swift in Sources */,
 				200000000000000000000046 /* AIUsageModels.swift in Sources */,
+				D37000000000000000000002 /* AIUsageHistoryView.swift in Sources */,
+				D37000000000000000000001 /* AIUsageHistory.swift in Sources */,
+				D37000000000000000000007 /* ProviderModelCatalog.swift in Sources */,
+				D37000000000000000000008 /* TTSVisualStyle.swift in Sources */,
+				D37000000000000000000004 /* AIUsageHistoryReport.swift in Sources */,
+				D37000000000000000000005 /* AIUsageHistoryArchive.swift in Sources */,
+				D37000000000000000000006 /* AIUsageHistoryStore.swift in Sources */,
+				D36000000000000000000002 /* DesktopAIUsageProvider.swift in Sources */,
+				D36000000000000000000001 /* DesktopAIUsageCredentials.swift in Sources */,
 				200000000000000000000047 /* AIUsageSettingsStore.swift in Sources */,
 				200000000000000000000048 /* AIUsageRPCProcess.swift in Sources */,
 				200000000000000000000049 /* AIUsageProviders.swift in Sources */,
 				20000000000000000000004A /* AIUsageProviderRegistry.swift in Sources */,
 				20000000000000000000004B /* AIUsageStore.swift in Sources */,
-				200000000000000000000057 /* AIUsageTokenStore.swift in Sources */,
 				200000000000000000000061 /* CodexAccountSwitching.swift in Sources */,
 				20000000000000000000004F /* AntiGravityUsageProvider.swift in Sources */,
 				200000000000000000000001 /* AppDelegate.swift in Sources */,
@@ -745,6 +781,7 @@
 				DEFINES_MODULE = YES;
 				DEVELOPMENT_TEAM = "";
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KeyboardShortcuts;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
@@ -763,6 +800,7 @@
 				DEFINES_MODULE = YES;
 				DEVELOPMENT_TEAM = "";
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KeyboardShortcuts;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;

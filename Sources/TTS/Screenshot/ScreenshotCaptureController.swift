@@ -46,6 +46,7 @@ final class ScreenshotCaptureController {
     private let canBeginCapture: () -> Bool
     private var overlayWindows: [ScreenshotOverlayWindow] = []
     private var annotationWindow: ScreenshotAnnotationWindow?
+    private var clipboardEncodingTask: Task<Void, Never>?
     private var isCapturing = false
     private var didHideSystemCursor = false
     private var activeMode: ScreenshotCaptureMode = .translate
@@ -217,31 +218,18 @@ final class ScreenshotCaptureController {
         )
 
         let taskToken = UUID()
-        let task = Task { [ocrService, ocrResultPanel] in
-            defer {
-                Task { @MainActor [weak self] in
-                    self?.finishActiveProcessingTask(ifMatches: taskToken)
-                }
-            }
+        let task = Task { [self] in
+            defer { finishActiveProcessingTask(ifMatches: taskToken) }
             do {
-                let result = try await ocrService.recognizeText(from: imageURL, mode: .accurate)
-                try Task.checkCancellation()
-                let plainText = result.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !plainText.isEmpty else {
+                let result = try await ocrService.recognizeText(from: imageURL)
+                guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
+                guard !result.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw ScreenshotCaptureError.noRecognizedText
                 }
-
-                await MainActor.run {
-                    ocrResultPanel.showResult(result, imageURL: imageURL, near: anchorPoint)
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    ocrResultPanel.hide()
-                }
+                ocrResultPanel.showResult(result, sourceName: imageURL.lastPathComponent, near: anchorPoint)
             } catch {
-                await MainActor.run {
-                    ocrResultPanel.showError(error.localizedDescription, near: anchorPoint)
-                }
+                guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
+                ocrResultPanel.showError(error.localizedDescription, near: anchorPoint)
             }
         }
         beginActiveProcessingTask(
@@ -299,25 +287,17 @@ final class ScreenshotCaptureController {
                 return
             }
 
-            let fileURL = try saveScreenshot(
-                image: image,
-                mode: mode
-            )
-            print("screenshot saved: \(fileURL.path)")
             handleScreenshot(
-                imageURL: fileURL,
+                image: image,
                 near: NSPoint(x: selectionRect.maxX, y: selectionRect.maxY),
                 mode: mode,
                 captureDisplaySize: selectionRect.size
             )
         } catch {
             closeOverlays()
-            if mode == .clipboard {
-                clipboardToastPanel.show(
-                    "截图失败：\(error.localizedDescription)",
-                    near: NSPoint(x: selectionRect.maxX, y: selectionRect.maxY)
-                )
-            }
+            let feedback = mode == .clipboard ? clipboardToastPanel : toastPanel
+            feedback.show("截图失败：\(error.localizedDescription)",
+                          near: NSPoint(x: selectionRect.maxX, y: selectionRect.maxY))
             print("screenshot failed: \(error.localizedDescription)")
         }
     }
@@ -361,33 +341,21 @@ final class ScreenshotCaptureController {
     }
 
     private func handleScreenshot(
-        imageURL: URL,
+        image: CGImage,
         near point: NSPoint,
         mode: ScreenshotCaptureMode,
-        captureDisplaySize: CGSize? = nil
+        captureDisplaySize: CGSize
     ) {
-        if mode == .clipboard {
-            return
-        }
-
+        guard mode != .clipboard else { return }
         if mode == .translateOverlay {
-            do {
-                let originalImage = try Self.loadImage(from: imageURL)
-                imageOverlayTranslationWindowController.showVolcengineTranslation(
-                    originalImage: originalImage,
-                    imageURL: imageURL,
-                    onUseLocalFallback: { [weak self] in
-                        self?.handleScreenshot(
-                            imageURL: imageURL,
-                            near: point,
-                            mode: .translateOverlayLocal,
-                            captureDisplaySize: captureDisplaySize
-                        )
-                    }
-                )
-            } catch {
-                imageOverlayTranslationWindowController.showError(error.localizedDescription)
-            }
+            imageOverlayTranslationWindowController.showVolcengineTranslation(
+                originalImage: Self.pixelSizedImage(image),
+                onUseLocalFallback: { [weak self] in
+                    self?.cancelActiveProcessing(showFeedback: false)
+                    self?.handleScreenshot(image: image, near: point, mode: .translateOverlayLocal,
+                                           captureDisplaySize: captureDisplaySize)
+                }
+            )
             return
         }
 
@@ -437,184 +405,77 @@ final class ScreenshotCaptureController {
         }
 
         let taskToken = UUID()
-        let task = Task { [ocrService, ocrResultPanel, translationService, floatingPanel, toastPanel, imageOverlayTranslationWindowController] in
-            defer {
-                Task { @MainActor [weak self] in
-                    self?.finishActiveProcessingTask(ifMatches: taskToken)
-                }
-            }
+        let task = Task { [self] in
+            defer { finishActiveProcessingTask(ifMatches: taskToken) }
+            guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
             do {
-                let startedAt = Date()
-                if let translationEngine = mode.coordinateTranslationEngine {
-                    let originalImage = try Self.loadImage(from: imageURL)
-                    let windowTitle = translationEngine == .configuredProvider
-                        ? "API 高质量坐标翻译"
-                        : "Apple 本地坐标翻译"
-                    await MainActor.run {
-                        guard self.activeProcessingToken == taskToken else {
-                            return
-                        }
-                        toastPanel.hide()
-                        imageOverlayTranslationWindowController.showProgress(
-                            originalImage: originalImage,
-                            message: "正在 OCR 版式识别...",
-                            title: windowTitle,
-                            translationEngine: translationEngine,
-                            onCancel: { [weak self] in
-                                self?.cancelActiveWork()
-                            }
-                        )
-                    }
+                if let engine = mode.coordinateTranslationEngine {
+                    let original = Self.pixelSizedImage(image)
+                    let title = engine == .configuredProvider ? "API 高质量坐标翻译" : "Apple 本地坐标翻译"
+                    toastPanel.hide()
+                    imageOverlayTranslationWindowController.showProgress(
+                        originalImage: original,
+                        message: "正在 OCR 版式识别...",
+                        title: title,
+                        translationEngine: engine,
+                        onCancel: { [weak self] in self?.cancelActiveWork() }
+                    )
                     let snapshot = try await ocrService.recognizeOverlaySnapshot(
-                        from: originalImage,
-                        displayPointSize: captureDisplaySize,
-                        mode: .accurate
+                        from: image, displayPointSize: captureDisplaySize
                     )
-                    let segmentation = snapshot.layoutSnapshot?.segmentation ??
-                        OverlaySegmentationSnapshot(textLines: [], overlaySegments: [])
-                    let segments = segmentation.overlaySegments
-                        .filter { !$0.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    print(
-                        "screenshot overlay stage: layout ocr elapsed=\(Self.elapsedSeconds(since: startedAt))s, observations=\(snapshot.ocrObservationCount), lines=\(segmentation.textLines.count), segments=\(segments.count)"
-                    )
-                    try Task.checkCancellation()
-
-                    guard !segments.isEmpty else {
+                    guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
+                    guard var segmentation = snapshot.layoutSnapshot?.segmentation else {
                         throw ScreenshotCaptureError.noRecognizedText
                     }
-
-                    await MainActor.run {
-                        guard self.activeProcessingToken == taskToken else {
-                            return
-                        }
-                        imageOverlayTranslationWindowController.show(
-                            originalImage: originalImage,
-                            ocrSnapshot: snapshot,
-                            segmentation: OverlaySegmentationSnapshot(
-                                textLines: segmentation.textLines,
-                                overlaySegments: segments
-                            ),
-                            stage: .accurate,
-                            title: windowTitle,
-                            translationEngine: translationEngine,
-                            autoStart: true
-                        )
+                    segmentation.overlaySegments.removeAll {
+                        $0.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     }
+                    guard !segmentation.overlaySegments.isEmpty else {
+                        throw ScreenshotCaptureError.noRecognizedText
+                    }
+                    imageOverlayTranslationWindowController.show(
+                        originalImage: original, ocrSnapshot: snapshot, segmentation: segmentation,
+                        stage: .accurate, title: title, translationEngine: engine, autoStart: true
+                    )
                     return
                 }
 
-                let result = try await ocrService.recognizeText(from: imageURL, mode: .accurate)
-                print("screenshot stage: ocr elapsed=\(Self.elapsedSeconds(since: startedAt))s, chars=\(result.plainText.count)")
-                try Task.checkCancellation()
-                let plainText = result.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !plainText.isEmpty else {
-                    throw ScreenshotCaptureError.noRecognizedText
-                }
-
-                await MainActor.run {
-                    guard self.activeProcessingToken == taskToken else {
-                        return
-                    }
-                    switch mode {
-                    case .clipboard:
-                        break
-                    case .translate:
-                        if let presentationID {
-                            floatingPanel.updateLoading(
-                                sourceText: plainText,
-                                near: point,
-                                presentationID: presentationID
-                            )
-                        }
-                    case .translateOverlay:
-                        break
-                    case .translateOverlayAPI, .translateOverlayLocal:
-                        break
-                    case .ocr:
-                        ocrResultPanel.showResult(result, imageURL: imageURL, near: point)
-                    case .silentOCR:
-                        copyToPasteboard(plainText)
-                        toastPanel.show("已复制 OCR 文本", near: point)
-                    }
-                }
-
+                let result = try await ocrService.recognizeText(from: image)
+                guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
+                let text = result.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { throw ScreenshotCaptureError.noRecognizedText }
                 switch mode {
-                case .clipboard:
-                    break
-                case .translate:
-                    let item = try await translationService.translate(
-                        text: plainText,
-                        scenario: .screenshot,
-                        mode: .ocrTranslate
-                    )
-                    print("screenshot stage: translation elapsed=\(Self.elapsedSeconds(since: startedAt))s")
-                    try Task.checkCancellation()
-                    await MainActor.run {
-                        guard self.activeProcessingToken == taskToken else {
-                            return
-                        }
-                        if let presentationID {
-                            floatingPanel.showResult(
-                                item: item,
-                                near: point,
-                                presentationID: presentationID
-                            )
-                        }
-                    }
-                case .translateOverlay:
-                    break
-                case .translateOverlayAPI, .translateOverlayLocal:
-                    break
                 case .ocr:
-                    break
+                    ocrResultPanel.showResult(result, sourceName: "截图", near: point)
                 case .silentOCR:
+                    copyToPasteboard(text)
+                    toastPanel.show("已复制 OCR 文本", near: point)
+                case .translate:
+                    guard let presentationID else { return }
+                    floatingPanel.updateLoading(sourceText: text, near: point, presentationID: presentationID)
+                    let item = try await translationService.translate(
+                        text: text, scenario: .screenshot, mode: .ocrTranslate
+                    )
+                    guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
+                    floatingPanel.showResult(item: item, near: point, presentationID: presentationID)
+                case .clipboard, .translateOverlay, .translateOverlayAPI, .translateOverlayLocal:
                     break
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    guard self.activeProcessingToken == taskToken else {
-                        return
-                    }
-                    switch mode {
-                    case .clipboard:
-                        break
-                    case .translate:
-                        floatingPanel.hide()
-                    case .translateOverlay:
-                        imageOverlayTranslationWindowController.showCancelled()
-                    case .translateOverlayAPI, .translateOverlayLocal:
-                        toastPanel.hide()
-                        imageOverlayTranslationWindowController.showCancelled()
-                    case .ocr:
-                        ocrResultPanel.hide()
-                    case .silentOCR:
-                        toastPanel.hide()
-                    }
                 }
             } catch {
-                await MainActor.run {
-                    guard self.activeProcessingToken == taskToken else {
-                        return
+                guard activeProcessingToken == taskToken, !Task.isCancelled else { return }
+                let message = error.localizedDescription
+                switch mode {
+                case .translate:
+                    if let presentationID {
+                        floatingPanel.showError(message, near: point, presentationID: presentationID)
                     }
-                    let message = error.localizedDescription
-                    switch mode {
-                    case .clipboard:
-                        toastPanel.show(message, near: point)
-                    case .translate:
-                        if let presentationID {
-                            floatingPanel.showError(message, near: point, presentationID: presentationID)
-                        }
-                    case .translateOverlay:
-                        toastPanel.hide()
-                        imageOverlayTranslationWindowController.showError(message)
-                    case .translateOverlayAPI, .translateOverlayLocal:
-                        toastPanel.hide()
-                        imageOverlayTranslationWindowController.showError(message)
-                    case .ocr:
-                        ocrResultPanel.showError(message, near: point)
-                    case .silentOCR:
-                        toastPanel.show(message, near: point)
-                    }
+                case .translateOverlay, .translateOverlayAPI, .translateOverlayLocal:
+                    toastPanel.hide()
+                    imageOverlayTranslationWindowController.showError(message)
+                case .ocr:
+                    ocrResultPanel.showError(message, near: point)
+                case .clipboard, .silentOCR:
+                    toastPanel.show(message, near: point)
                 }
             }
         }
@@ -893,38 +754,8 @@ final class ScreenshotCaptureController {
         )
     }
 
-    private func saveScreenshot(
-        image: CGImage,
-        mode: ScreenshotCaptureMode
-    ) throws -> URL {
-        let directory: URL
-        if mode.usesOverlayWindow {
-            ScreenshotArtifactRetention.pruneExpiredOverlayArtifacts()
-            directory = ScreenshotArtifactRetention.overlayScreenshotDirectory()
-        } else {
-            directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("tts-screenshots", isDirectory: true)
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let timestamp = Int(Date().timeIntervalSince1970 * 1000)
-        let fileURL = directory.appendingPathComponent("screenshot-\(timestamp).png")
-
-        guard let destination = CGImageDestinationCreateWithURL(
-            fileURL as CFURL,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw ScreenshotCaptureError.writeFailed
-        }
-
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            throw ScreenshotCaptureError.writeFailed
-        }
-
-        return fileURL
+    private static func pixelSizedImage(_ image: CGImage) -> NSImage {
+        NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
     }
 
     private func presentAnnotationEditor(
@@ -948,12 +779,30 @@ final class ScreenshotCaptureController {
                 x: finalSelectionRect.maxX,
                 y: finalSelectionRect.maxY
             )
-            guard Self.copyImageToPasteboard(image, logicalSize: logicalSize) else {
-                self.clipboardToastPanel.show("复制截图失败，请重试", near: anchorPoint)
-                return
+            guard self.clipboardEncodingTask == nil else { return }
+            let changeCount = NSPasteboard.general.changeCount
+            self.clipboardEncodingTask = Task {
+                let data = await Task.detached(priority: .userInitiated) {
+                    Self.pngData(for: image, logicalSize: logicalSize)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.clipboardEncodingTask = nil
+                guard self.annotationWindow?.stillDisplays(image) == true else {
+                    self.clipboardToastPanel.show("选区或标注已变化，请重新复制", near: anchorPoint)
+                    return
+                }
+                let pasteboard = NSPasteboard.general
+                guard pasteboard.changeCount == changeCount else {
+                    self.clipboardToastPanel.show("剪贴板已更新，请重新复制截图", near: anchorPoint)
+                    return
+                }
+                guard let data, Self.copyImageToPasteboard(data) else {
+                    self.clipboardToastPanel.show("复制截图失败，请重试", near: anchorPoint)
+                    return
+                }
+                self.closeAnnotationEditor()
+                self.clipboardToastPanel.show("截图已复制", near: anchorPoint)
             }
-            self.closeAnnotationEditor()
-            self.clipboardToastPanel.show("截图已复制", near: anchorPoint)
         }
         window.onCopyFailed = { [weak self] in
             self?.clipboardToastPanel.show("生成标注截图失败，请重试", near: initialAnchorPoint)
@@ -968,12 +817,14 @@ final class ScreenshotCaptureController {
     }
 
     private func closeAnnotationEditor() {
+        clipboardEncodingTask?.cancel()
+        clipboardEncodingTask = nil
         annotationWindow?.dismissEditor()
         annotationWindow = nil
         isCapturing = false
     }
 
-    static func pngData(
+    nonisolated static func pngData(
         for image: CGImage,
         logicalSize: CGSize
     ) -> Data? {
@@ -1003,60 +854,23 @@ final class ScreenshotCaptureController {
         return data as Data
     }
 
-    private static func copyImageToPasteboard(
-        _ image: CGImage,
-        logicalSize: CGSize
-    ) -> Bool {
-        guard let data = pngData(for: image, logicalSize: logicalSize) else {
-            return false
-        }
+    private static func copyImageToPasteboard(_ data: Data) -> Bool {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         return pasteboard.setData(data, forType: .png)
-    }
-
-    private static func loadImage(from imageURL: URL) throws -> NSImage {
-        guard let image = NSImage(contentsOf: imageURL) else {
-            throw ScreenshotCaptureError.captureFailed
-        }
-        return image
-    }
-
-    private static func elapsedSeconds(since startDate: Date) -> String {
-        String(format: "%.2f", Date().timeIntervalSince(startDate))
-    }
-
-    private func convertToDisplayRect(_ rect: CGRect) -> CGRect {
-        guard let primaryScreen = NSScreen.screens.first else {
-            return rect
-        }
-
-        let screenFrame = primaryScreen.frame
-        return CGRect(
-            x: rect.minX,
-            y: screenFrame.maxY - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
     }
 }
 
 private enum ScreenshotCaptureError: LocalizedError {
     case captureFailed
-    case writeFailed
     case noRecognizedText
-    case overlayTranslationFailed
 
     var errorDescription: String? {
         switch self {
         case .captureFailed:
             "无法截取所选区域。"
-        case .writeFailed:
-            "无法写入截图文件。"
         case .noRecognizedText:
             "没有识别到文字，请重新选择包含文字的区域。"
-        case .overlayTranslationFailed:
-            "截图翻译覆盖失败，请检查翻译服务配置或网络连接。"
         }
     }
 }

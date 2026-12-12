@@ -16,7 +16,7 @@ final class AppServices {
     )
     let volcengineImageTranslationPolicyStore = VolcengineImageTranslationPolicyStore()
     let aiUsageSettingsStore = AIUsageSettingsStore()
-    let aiUsageTokenStore = AIUsageTokenStore()
+    lazy var aiUsageHistoryWindowController = AIUsageHistoryWindowController()
     let screenshotOverlayRenderer = ScreenshotTranslationOverlayRenderer()
     lazy var screenRecordingController: ScreenRecordingController = {
         let controller = ScreenRecordingController(
@@ -43,7 +43,7 @@ final class AppServices {
             await self.providerRegistry.resetCodexSubscriptionSession()
         },
         onDidSwitch: { [weak self] in
-            self?.aiUsageStore.refreshNow()
+            self?.aiUsageStore.credentialsDidChange(for: .codex)
         }
     )
     lazy var imageOverlayTranslationWindowController = ImageOverlayTranslationWindowController(

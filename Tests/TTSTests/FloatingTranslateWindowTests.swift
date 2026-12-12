@@ -15,12 +15,14 @@ struct FloatingTranslateWindowTests {
             defer: false
         )
         let event = try mouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 500), in: panel)
+        #expect(panel.shouldBeginWindowDrag(for: event))
+        #if DEBUG
         var nativeDragEvent: NSEvent?
         panel.nativeDragHandlerForTesting = { nativeDragEvent = $0 }
 
-        #expect(panel.shouldBeginWindowDrag(for: event))
         panel.sendEvent(event)
         #expect(nativeDragEvent === event)
+        #endif
     }
 
     @Test("Interactive controls remain outside the native title drag area")

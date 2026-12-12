@@ -8,9 +8,11 @@
 
 TTS 是一个常驻菜单栏的 macOS 工具，支持原生录屏、截图到剪贴板、划词翻译、输入翻译、截图翻译、截图 OCR、图片 OCR、截图译文覆盖、AI 用量查看和 Codex 账号切换。
 
-**[下载最新版安装包](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest)** · [安装与首次使用说明](docs/INSTALL.md)
+**[下载 0.3.0 预览版 DMG](https://github.com/yuzhou4t/translate-the-screenshot/releases/download/v0.3.0-rc.2/TTS-0.3.0-macOS-universal.dmg)** · [ZIP 与校验文件](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2) · [最新稳定版](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest) · [首次安装](docs/INSTALL.md)
 
-安装包适用于 macOS 15 及以上的 Apple 芯片和 Intel Mac，无需安装开发工具。当前发布包未经过 Apple 公证，首次打开可能需要在“系统设置 → 隐私与安全性”中选择“仍要打开”。第三方翻译和 AI 服务需要使用者自己的账号、订阅或 Key。
+适用于 macOS 15 及以上的 Apple 芯片和 Intel Mac，无需编译。当前预览版未经过 Apple 公证。确认来源可信后，首次打开可能需要在“系统设置 → 隐私与安全性”选择“仍要打开”。
+
+首次试用可以按 `Option + A` 输入一句英文，用 `Command + Enter` 翻译成中文。默认 MyMemory 需要联网，免填 Key，每次最多 500 个 UTF-8 字节。只想在本机识别图片时，从菜单栏选图片文件 OCR 即可。更多实测结果见[性能与代码评审](docs/PERFORMANCE_REVIEW.md)。
 
 主要链路是：
 
@@ -100,9 +102,9 @@ OCR 面板支持复制文本、查看原始 OCR、AI 修复和继续翻译。AI 
 
 火山服务未配置或请求失败时，不会静默上传到其他服务，也不会自动切换本地链路。用户可以在当前窗口手动选择“Apple 本地坐标翻译”。这条链路使用 Apple Vision OCR、`AppleOCRLayoutEngine` 和 Apple 系统翻译。
 
-火山图片翻译需要在“设置 → 翻译服务 → 火山翻译”填写 AccessKey ID 和 Secret Access Key。密钥仅保存在 macOS Keychain；旧版本可能存在的明文缓存会在读取后迁移并删除。完整截图固定上传到火山官方 `https://translate.volcengineapi.com`，不使用设置中可编辑的文字翻译 Endpoint。
+火山图片翻译需要在“设置 → 翻译服务 → 火山翻译”填写 AccessKey ID 和 Secret Access Key。密钥保存在 macOS 钥匙串。完整截图固定上传到火山官方 `https://translate.volcengineapi.com`，不使用设置中可编辑的文字翻译 Endpoint。
 
-火山图片翻译与坐标翻译产生的应用临时截图和 overlay debug 产物只保留 3 天，应用启动或再次使用时自动清理。火山返回的图片默认只保留在当前窗口内存中；用户主动选择“保存 PNG”导出的文件不属于应用临时数据，不会被自动删除。
+普通截图、OCR 和坐标翻译在内存中传递图像。主动生成调试资料或开启调试选项时，原图和过程图可能写入临时目录。启动或生成调试资料时会清理超过 3 天的覆盖翻译调试文件和旧版临时截图。手动保存的 PNG 不受影响。
 
 ### AI 翻译模式
 
@@ -135,9 +137,29 @@ TTS 支持多种翻译服务和 AI 服务商：
 
 API Key 保存到 macOS Keychain 中，不会明文写入项目文件。你可以在设置页中管理不同服务商的 API Key、Endpoint 和模型名称。
 
+### OpenAI API 与模型选择
+
+在“设置 → 翻译服务 → OpenAI 兼容接口”点击“使用 OpenAI 官方地址与推荐模型”，填写 OpenAI Platform 的 API Key，选择模型，保存后设为默认。API 计费与 ChatGPT 订阅分开。
+
+内置模型目录于 **2026-11-04** 核对：[OpenAI](https://developers.openai.com/api/docs/guides/latest-model)、[智谱](https://docs.bigmodel.cn/cn/guide/start/model-overview)、[硅基流动](https://www.siliconflow.cn/models)、[DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/)、[Gemini](https://ai.google.dev/gemini-api/docs/models)。提供 GPT-6 Luna、GPT-6.1 Terra / Sol、GPT-6 Astra，以及各服务商的新模型。旧的已保存选择不会被自动替换。
+
+支持以上五类 AI 服务“从服务商获取模型”，使用当前填写的地址和 Key 请求模型列表；不支持列表接口时仍可手动填写模型 ID。服务返回的列表不等于当前账号一定有调用权限；“测试连接”会使用所选模型发起一次简短请求，产生少量 API 用量，不走备用服务、不改变默认服务。OpenAI 兼容接口接受基础地址、`/v1` 或完整 Chat Completions 地址。仅支持 Responses 的模型不能通过此适配器使用。
+
+设置页和监控凭据页先静默读取钥匙串，需要授权时显示解锁按钮。输入新密钥可直接保存。`清空输入` 或留空后保存均保留已有密钥，即使当前已解锁。只有确认专用删除按钮才会移除本机对应密钥，服务商平台的 Key 仍然有效。
+
+授权读取或保存成功后，TTS 会移除旧版对应的明文缓存。后台静默读取旧缓存不会触发迁移弹窗。授权后的密钥只在当前进程中缓存。更换签名、移动安装路径或锁定钥匙串后，macOS 可能再次要求授权。
+
 ### 轻量翻译配置
 
 文字翻译统一使用一个全局默认服务商和模型，并可配置一个全局备用服务。主服务不可用时最多尝试一次备用服务，不做按场景定制或复杂评分路由。
+
+### AI 额度与累计用量
+
+菜单栏顶部的图表按钮打开“累计用量”。窗口首次打开时才读取统计文件，关闭后释放历史数据。移动鼠标查看当天用量，点击日期筛选下方明细，再点一次取消。支持按设备、工具、模型和月份汇总。
+
+CC Switch 通过只读数据库导入，兼容近期明细与历史日汇总。Cursor / Grok Bot 通过官方账号用量导出接入，与 Mac / Windows 的本机记录区分来源。重复导入会更新同一来源，不会重复累加。Tokens 包含缓存；CC Switch 成本是模型定价参考值，Cursor 未提供金额的 `Included` 记录不会被当成 0 美元。
+
+可选的每月 15 日系统任务、补跑行为和数据边界见 [累计用量说明](docs/AI_USAGE_HISTORY.md)。
 
 ### 悬浮翻译窗口
 
@@ -155,7 +177,7 @@ API Key 保存到 macOS Keychain 中，不会明文写入项目文件。你可�
 
 ### 直接下载安装
 
-从 [Releases](https://github.com/yuzhou4t/translate-the-screenshot/releases/latest) 下载 `.dmg`，打开后将 `TTS.app` 拖入 `Applications`，再从“应用程序”启动。也可下载 `.zip`，解压并将 `TTS.app` 放入“应用程序”。
+从 [0.3.0 预览版发布页](https://github.com/yuzhou4t/translate-the-screenshot/releases/tag/v0.3.0-rc.2) 下载 `.dmg`，打开后将 `TTS.app` 拖入 `Applications`，再从“应用程序”启动。也可下载 `.zip`，解压并将 `TTS.app` 放入“应用程序”。
 
 启动后在屏幕右上角菜单栏找到 TTS。首次打开、权限授权、翻译服务和 AI 工具的配置方法见 [安装说明](docs/INSTALL.md)。GitHub 自动提供的 `Source code` 是源码，普通使用请选择 TTS 安装包。
 
@@ -196,13 +218,7 @@ scripts/build_app.sh
 build/Release/TTS.app
 ```
 
-安装到 `/Applications`：
-
-```sh
-rm -rf /Applications/TTS.app
-cp -R build/Release/TTS.app /Applications/
-open /Applications/TTS.app
-```
+请先退出正在运行的旧版本，再用访达把 `build/Release/TTS.app` 拖入“应用程序”完成安装或替换。
 
 如果希望权限在本地开发构建之间更稳定，可以先创建本地代码签名身份：
 
@@ -218,13 +234,15 @@ scripts/create_local_codesign_identity.sh
 xcodebuild -project tts.xcodeproj -scheme tts -configuration Release build
 ```
 
-制作用于 GitHub Releases 的通用安装包：
+在有完整 Xcode 和图形登录会话的 Mac 上制作并验证 GitHub 通用安装包。
 
 ```sh
-scripts/package_release.sh
+TTS_VERIFY_LAUNCH=1 scripts/package_release.sh
 ```
 
-该命令分别构建 arm64 和 x86_64，合并为通用 App，检查签名与架构，并生成 `build/releases/v版本号/` 下的 `.dmg`、`.zip` 和安装说明。发布包显式使用 ad hoc 签名，未进行 Developer ID 签名或 Apple 公证；本地日常开发构建仍沿用稳定签名要求。
+公开包在 `build/distribution/` 单独构建，使用 ad hoc 签名，不覆盖本机签名的 `build/Release/TTS.app`。脚本会分别解压 ZIP 和只读挂载 DMG，检查架构、最低系统、资源、动态依赖、签名与文件内容。启用 `TTS_VERIFY_LAUNCH=1` 后，还会在隔离用户目录中分别启动菜单栏自检。校验完成后，`build/releases/v版本号/` 里会有 DMG、ZIP、安装说明与 SHA-256 清单。
+
+可用 `TTS_VERIFY_LAUNCH=1 scripts/verify_release.sh /path/to/release-assets` 重新检查同一提交生成的整套文件。只对自己信任的构建启用启动自检。签名完整性检查无法代替 Apple 公证。
 
 ## 权限说明
 
@@ -280,6 +298,8 @@ TTS 目前处于持续开发阶段，核心功能已经可用，包括：
 - [产品路线图](docs/PRODUCT_ROADMAP.md)
 - [差异化说明](docs/DIFFERENTIATION.md)
 - [更新记录](docs/CHANGELOG.md)
+- [性能与代码评审](docs/PERFORMANCE_REVIEW.md)
+- [AI 累计用量](docs/AI_USAGE_HISTORY.md)
 - [截图翻译实现说明](docs/SCREENSHOT_TRANSLATION.md)
 
 如果要理解实现层，优先看：

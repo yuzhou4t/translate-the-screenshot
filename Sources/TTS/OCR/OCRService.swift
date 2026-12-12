@@ -38,7 +38,10 @@ struct OCRResult: Equatable {
     }
 }
 
-final class OCRService: Sendable {
+// Serialize Vision work off the main actor. A cancelled request cannot start a second
+// memory-intensive recognition pass while the first is still unwinding.
+actor OCRService {
+    private let context = CIContext(options: [.cacheIntermediates: false])
     private let postProcessor: OCRTextPostProcessor
     private let textBlockGrouper: OCRTextBlockGrouper
     private let layoutEngine: AppleOCRLayoutEngine
@@ -53,114 +56,68 @@ final class OCRService: Sendable {
         self.layoutEngine = layoutEngine
     }
 
-    func recognizeText(
-        from imageURL: URL,
-        mode: OCRRecognitionMode = .accurate
-    ) async throws -> OCRResult {
-        let postProcessor = self.postProcessor
-        let textBlockGrouper = self.textBlockGrouper
-
-        return try await Task.detached(priority: .userInitiated) {
-            let preparedImage = try Self.loadPreparedImage(from: imageURL, mode: mode)
-            let rawBlocks = try Self.recognizeRawTextBlocks(
-                preparedImage: preparedImage,
-                mode: mode
-            )
-            let groupedBlocks = textBlockGrouper.group(rawBlocks)
-
-            let rawText = Self.recoverParagraphs(from: rawBlocks)
-            let processed = postProcessor.process(rawText, mode: .auto)
-
-            return OCRResult(
-                rawText: rawText,
-                processedText: processed.text,
-                textBlocks: groupedBlocks,
-                confidence: Self.averageConfidence(from: groupedBlocks),
-                processingMode: processed.mode
-            )
-        }.value
+    func recognizeText(from imageURL: URL, mode: OCRRecognitionMode = .accurate) throws -> OCRResult {
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw OCRServiceError.imageLoadFailed
+        }
+        return try recognizeText(from: image, mode: mode)
     }
 
-    func recognizeTextBlocks(
-        from image: NSImage,
-        mode: OCRRecognitionMode = .accurate
-    ) async throws -> [OCRTextBlock] {
-        let textBlockGrouper = self.textBlockGrouper
-
-        return try await Task.detached(priority: .userInitiated) {
-            let preparedImage = try Self.loadPreparedImage(from: image, mode: mode)
-            let rawBlocks = try Self.recognizeRawTextBlocks(
-                preparedImage: preparedImage,
-                mode: mode
-            )
-            return textBlockGrouper.group(rawBlocks)
-        }.value
-    }
-
-    func recognizeRawTextBlocks(
-        from image: NSImage,
-        mode: OCRRecognitionMode = .accurate
-    ) async throws -> [OCRTextBlock] {
-        try await Task.detached(priority: .userInitiated) {
-            let preparedImage = try Self.loadPreparedImage(from: image, mode: mode)
-            return try Self.recognizeRawTextBlocks(
-                preparedImage: preparedImage,
-                mode: mode
-            )
-        }.value
+    func recognizeText(from image: CGImage, mode: OCRRecognitionMode = .accurate) throws -> OCRResult {
+        let prepared = try prepareImage(image, displayPointSize: nil, mode: mode)
+        let blocks = try Self.recognizeObservations(preparedImage: prepared, mode: mode).map(\.block)
+        let grouped = textBlockGrouper.group(blocks)
+        let rawText = Self.recoverParagraphs(from: blocks)
+        let processed = postProcessor.process(rawText, mode: .auto)
+        return OCRResult(rawText: rawText, processedText: processed.text, textBlocks: grouped,
+                         confidence: Self.averageConfidence(from: grouped), processingMode: processed.mode)
     }
 
     func recognizeOverlaySnapshot(
-        from image: NSImage,
-        displayPointSize: CGSize? = nil,
+        from image: CGImage,
+        displayPointSize: CGSize,
         mode: OCRRecognitionMode = .accurate
-    ) async throws -> OverlayOCRSnapshot {
-        let layoutEngine = self.layoutEngine
+    ) throws -> OverlayOCRSnapshot {
+        let preparedImage = try prepareImage(image, displayPointSize: displayPointSize, mode: mode)
+        let observations = try Self.recognizeObservations(
+            preparedImage: preparedImage,
+            mode: mode
+        )
+        let ocrBlocks = observations.map(\.block)
+        let layoutSnapshot = layoutEngine.buildSnapshot(
+            from: ocrBlocks,
+            imageSize: preparedImage.originalImageSize
+        )
+        let textAtoms = ocrBlocks.enumerated().map { index, block in
+            TextAtom(
+                id: "layout-source-\(index)-\(block.id.uuidString)",
+                text: block.text,
+                boundingBox: block.boundingBox.standardized,
+                confidence: block.confidence,
+                sourceObservationID: block.id,
+                kind: Self.inferAtomKind(for: block.text)
+            )
+        }
 
-        return try await Task.detached(priority: .userInitiated) {
-            let preparedImage = try Self.loadPreparedImage(
-                from: image,
-                displayPointSize: displayPointSize,
-                mode: mode
-            )
-            let observations = try Self.recognizeObservations(
-                preparedImage: preparedImage,
-                mode: mode
-            )
-            let ocrBlocks = observations.map(\.block)
-            let layoutSnapshot = layoutEngine.buildSnapshot(
-                from: ocrBlocks,
-                imageSize: preparedImage.originalImageSize
-            )
-            let textAtoms = ocrBlocks.enumerated().map { index, block in
-                TextAtom(
-                    id: "layout-source-\(index)-\(block.id.uuidString)",
-                    text: block.text,
-                    boundingBox: block.boundingBox.standardized,
-                    confidence: block.confidence,
-                    sourceObservationID: block.id,
-                    kind: Self.inferAtomKind(for: block.text)
-                )
-            }
-
-            return OverlayOCRSnapshot(
-                ocrObservationCount: observations.count,
-                ocrBlocks: ocrBlocks,
-                textAtoms: textAtoms,
-                layoutSnapshot: layoutSnapshot,
-                scaleFactor: preparedImage.effectiveScaleFactor * preparedImage.ocrScaleFactor,
-                ocrScaleFactor: preparedImage.ocrScaleFactor,
-                originalImageSize: preparedImage.originalImageSize,
-                ocrImageSize: preparedImage.ocrImageSize,
-                displayPointSize: preparedImage.displayPointSize,
-                backingScaleFactor: preparedImage.backingScaleFactor,
-                effectiveScaleFactor: preparedImage.effectiveScaleFactor,
-                cropOrigin: preparedImage.cropOrigin,
-                coordinateSpace: .pixel,
-                ocrInputImage: NSImage(cgImage: preparedImage.recognitionImage, size: preparedImage.ocrImageSize),
-                boxDebugInfo: observations.map(\.debugInfo)
-            )
-        }.value
+        return OverlayOCRSnapshot(
+            ocrObservationCount: observations.count,
+            ocrBlocks: ocrBlocks,
+            textAtoms: textAtoms,
+            layoutSnapshot: layoutSnapshot,
+            scaleFactor: preparedImage.effectiveScaleFactor * preparedImage.ocrScaleFactor,
+            ocrScaleFactor: preparedImage.ocrScaleFactor,
+            originalImageSize: preparedImage.originalImageSize,
+            ocrImageSize: preparedImage.ocrImageSize,
+            displayPointSize: preparedImage.displayPointSize,
+            backingScaleFactor: preparedImage.backingScaleFactor,
+            effectiveScaleFactor: preparedImage.effectiveScaleFactor,
+            cropOrigin: preparedImage.cropOrigin,
+            coordinateSpace: .pixel,
+            ocrInputImage: NSImage(cgImage: preparedImage.recognitionImage, size: preparedImage.ocrImageSize),
+            boxDebugInfo: observations.map(\.debugInfo)
+        )
     }
 
     private struct PreparedImage {
@@ -174,46 +131,19 @@ final class OCRService: Sendable {
         var cropOrigin: CGPoint
     }
 
-    private static func loadPreparedImage(
-        from imageURL: URL,
-        mode: OCRRecognitionMode
-    ) throws -> PreparedImage {
-        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw OCRServiceError.imageLoadFailed
-        }
-
-        return try prepareImage(cgImage, displayPointSize: nil, mode: mode)
-    }
-
-    private static func loadPreparedImage(
-        from image: NSImage,
-        displayPointSize: CGSize? = nil,
-        mode: OCRRecognitionMode
-    ) throws -> PreparedImage {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            throw OCRServiceError.imageLoadFailed
-        }
-
-        return try prepareImage(
-            cgImage,
-            displayPointSize: displayPointSize ?? image.size,
-            mode: mode
-        )
-    }
-
-    private static func prepareImage(
+    private func prepareImage(
         _ cgImage: CGImage,
         displayPointSize: CGSize?,
         mode: OCRRecognitionMode
     ) throws -> PreparedImage {
-        let rgbImage = try makeRGBImage(from: cgImage)
+        try Task.checkCancellation()
+        let rgbImage = try Self.makeRGBImage(from: cgImage)
         let originalImageSize = CGSize(width: CGFloat(rgbImage.width), height: CGFloat(rgbImage.height))
-        let resolvedDisplayPointSize = resolvedDisplayPointSize(
+        let resolvedDisplayPointSize = Self.resolvedDisplayPointSize(
             explicitDisplayPointSize: displayPointSize,
             originalImageSize: originalImageSize
         )
-        let backingScaleFactor = resolvedBackingScaleFactor(
+        let backingScaleFactor = Self.resolvedBackingScaleFactor(
             originalImageSize: originalImageSize,
             displayPointSize: resolvedDisplayPointSize
         )
@@ -253,7 +183,7 @@ final class OCRService: Sendable {
             }
         }
 
-        let context = CIContext(options: [.useSoftwareRenderer: false])
+        try Task.checkCancellation()
         guard let recognitionImage = context.createCGImage(ocrInput, from: ocrInput.extent) else {
             throw OCRServiceError.imageLoadFailed
         }
@@ -270,14 +200,6 @@ final class OCRService: Sendable {
         )
     }
 
-    private static func recognizeRawTextBlocks(
-        preparedImage: PreparedImage,
-        mode: OCRRecognitionMode
-    ) throws -> [OCRTextBlock] {
-        try recognizeObservations(preparedImage: preparedImage, mode: mode)
-            .map(\.block)
-    }
-
     private static func recognizeObservations(
         preparedImage: PreparedImage,
         mode: OCRRecognitionMode
@@ -291,7 +213,9 @@ final class OCRService: Sendable {
         request.minimumTextHeight = mode == .accurate ? 0.0028 : 0.0085
 
         let handler = VNImageRequestHandler(cgImage: preparedImage.recognitionImage, options: [:])
+        try Task.checkCancellation()
         try handler.perform([request])
+        try Task.checkCancellation()
 
         return (request.results ?? []).compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else {
@@ -330,8 +254,6 @@ final class OCRService: Sendable {
 
             return RecognizedObservation(
                 block: block,
-                text: text,
-                candidate: candidate,
                 debugInfo: OCRTextBoxDebugInfo(
                     blockID: block.id.uuidString,
                     normalizedRect: normalizedRect,
@@ -376,33 +298,7 @@ final class OCRService: Sendable {
     }
 
     private static func normalizedRecognizedText(_ text: String) -> String {
-        text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(
-                of: #"(?<=[a-z])(?=[A-Z])"#,
-                with: " ",
-                options: .regularExpression
-            )
-            .replacingOccurrences(
-                of: #"(?i)\bthe\s*guardian\b"#,
-                with: "the guardian",
-                options: .regularExpression
-            )
-            .replacingOccurrences(
-                of: #"(?i)\band\s*cecilia\b"#,
-                with: "and Cecilia",
-                options: .regularExpression
-            )
-            .replacingOccurrences(
-                of: #"(?i)\bsunflower\s+me\s+and\s+cecilia\b"#,
-                with: "Sunflower, me and Cecilia",
-                options: .regularExpression
-            )
-            .replacingOccurrences(
-                of: #"\s{2,}"#,
-                with: " ",
-                options: .regularExpression
-            )
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func mappedOriginalPixelRect(
@@ -661,8 +557,6 @@ final class OCRService: Sendable {
 
 private struct RecognizedObservation {
     var block: OCRTextBlock
-    var text: String
-    var candidate: VNRecognizedText
     var debugInfo: OCRTextBoxDebugInfo
 }
 

@@ -12,7 +12,6 @@ final class AIUsagePopoverController: NSObject, NSPopoverDelegate {
 
     init(
         usageStore: AIUsageStore,
-        tokenStore: AIUsageTokenStore,
         settingsStore: AIUsageSettingsStore,
         codexAccountSwitcherStore: CodexAccountSwitcherStore,
         screenRecordingController: ScreenRecordingController,
@@ -30,7 +29,6 @@ final class AIUsagePopoverController: NSObject, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(
             rootView: AIUsagePopoverView(
                 usageStore: usageStore,
-                tokenStore: tokenStore,
                 settingsStore: settingsStore,
                 codexAccountSwitcherStore: codexAccountSwitcherStore,
                 screenRecordingController: screenRecordingController,

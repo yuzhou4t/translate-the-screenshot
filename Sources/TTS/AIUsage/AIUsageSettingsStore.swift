@@ -110,6 +110,15 @@ final class AIUsageSettingsStore: ObservableObject {
         update { $0.visibleProviderIDs.insert(.gemini) }
     }
 
+    func enableDesktopProvidersIfNeeded(detected: Set<AIUsageProviderID>) {
+        for id in [AIUsageProviderID.grokBot, .cursor] where detected.contains(id) {
+            let key = "tts.aiUsage.didIntroduce.\(id.rawValue).v1"
+            guard !userDefaults.bool(forKey: key) else { continue }
+            update { $0.visibleProviderIDs.insert(id) }
+            userDefaults.set(true, forKey: key)
+        }
+    }
+
     func setProviderVisible(_ isVisible: Bool, id: AIUsageProviderID) {
         update { settings in
             if isVisible {

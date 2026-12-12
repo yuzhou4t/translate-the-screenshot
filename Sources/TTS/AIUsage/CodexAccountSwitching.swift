@@ -769,12 +769,12 @@ final class CodexAccountSwitcherStore: ObservableObject {
                 // back over the newly selected account.
                 await onWillSwitch()
                 try await service.switchAccount(to: id)
+                await onDidSwitch()
                 let registry = try await service.loadRegistry()
                 accounts = registry.accounts
                 activeAccountID = registry.activeAccountID
                 statusMessage = "Codex 登录已切换，并已打开本地 Codex。ChatGPT / 工作账号不会随之切换。"
                 statusIsError = false
-                await onDidSwitch()
             } catch {
                 statusMessage = error.localizedDescription
                 statusIsError = true

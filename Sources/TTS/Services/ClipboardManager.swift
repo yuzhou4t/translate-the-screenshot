@@ -20,33 +20,43 @@ final class ClipboardManager {
         var values: [(type: NSPasteboard.PasteboardType, data: Data)]
     }
 
+    private var isCopying = false
+
     func readTextByCopyingSelection() async throws -> String {
-        let pasteboard = NSPasteboard.general
+        try await readSelection(on: .general, copy: simulateCommandC)
+    }
+
+    func readSelection(on pasteboard: NSPasteboard, timeout: Duration = .milliseconds(800),
+                       copy: () -> Void) async throws -> String {
+        try Task.checkCancellation()
+        guard !isCopying else { throw ClipboardManagerError.copyTimedOut }
+        isCopying = true
+        defer { isCopying = false }
+        let previous = pasteboard.changeCount
         let snapshot = makeSnapshot(from: pasteboard)
-        let previousChangeCount = pasteboard.changeCount
+        guard pasteboard.changeCount == previous else { throw ClipboardManagerError.copyTimedOut }
+        try Task.checkCancellation()
+        copy()
 
-        defer {
-            restore(snapshot, to: pasteboard)
+        let deadline = ContinuousClock.now + timeout
+        while pasteboard.changeCount == previous && ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { break }
         }
-
-        simulateCommandC()
-
-        let deadline = Date().addingTimeInterval(0.8)
-        while pasteboard.changeCount == previousChangeCount && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(40))
-        }
-
-        guard pasteboard.changeCount != previousChangeCount else {
+        let observed = pasteboard.changeCount
+        // If nothing was copied, avoid a redundant clear/write and the clipboard notification.
+        // More than one owner change can include a newer user copy, which must take precedence.
+        guard observed == previous + 1 else {
+            try Task.checkCancellation()
             throw ClipboardManagerError.copyTimedOut
         }
-
-        guard let copiedText = pasteboard.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            !copiedText.isEmpty else {
-            throw ClipboardManagerError.noTextCopied
+        defer {
+            if pasteboard.changeCount == observed { restore(snapshot, to: pasteboard) }
         }
-
-        return copiedText
+        try Task.checkCancellation()
+        guard let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { throw ClipboardManagerError.noTextCopied }
+        guard pasteboard.changeCount == observed else { throw ClipboardManagerError.copyTimedOut }
+        return text
     }
 
     private func makeSnapshot(from pasteboard: NSPasteboard) -> [PasteboardItemSnapshot] {
@@ -72,7 +82,7 @@ final class ClipboardManager {
             return item
         }
 
-        pasteboard.writeObjects(restoredItems)
+        if !restoredItems.isEmpty { pasteboard.writeObjects(restoredItems) }
     }
 
     private func simulateCommandC() {

@@ -54,6 +54,14 @@ struct ScreenRecordingTests {
         #expect(ScreenRecordingController.formatDuration(125.9) == "02:05")
     }
 
+    @Test("Menu timer wakes near the next displayed second and avoids a tight loop on stalled frames")
+    func timerDelay() {
+        #expect(ScreenRecordingController.nextTimerDelay(elapsed: 0) == 1)
+        #expect(ScreenRecordingController.nextTimerDelay(elapsed: 15.25) == 0.75)
+        #expect(ScreenRecordingController.nextTimerDelay(elapsed: 15.999) == 0.1)
+        #expect(ScreenRecordingController.nextTimerDelay(elapsed: .nan) == 1)
+    }
+
     @Test("Retina and multi-display coordinates map into ScreenCaptureKit space")
     func coordinateMapping() throws {
         let quartzWindow = CGRect(x: -1600, y: 100, width: 800, height: 300)

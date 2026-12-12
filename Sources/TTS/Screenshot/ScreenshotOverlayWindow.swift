@@ -42,10 +42,6 @@ final class ScreenshotOverlayWindow: NSPanel {
         onCancelled?()
     }
 
-    override func orderFrontRegardless() {
-        super.orderFrontRegardless()
-    }
-
     func updateCrosshair(globalPoint: NSPoint) {
         guard frame.contains(globalPoint),
               let overlayView = contentView as? ScreenshotOverlayView else {
@@ -107,7 +103,7 @@ final class ScreenshotOverlayView: NSView {
 
         let nextTrackingArea = NSTrackingArea(
             rect: bounds,
-            options: [.activeAlways, .mouseMoved, .cursorUpdate, .inVisibleRect],
+            options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -128,25 +124,32 @@ final class ScreenshotOverlayView: NSView {
         updateCrosshair(at: convert(event.locationInWindow, from: nil))
     }
 
+    override func mouseExited(with event: NSEvent) {
+        if let crosshairPoint {
+            invalidateCrosshair(at: crosshairPoint)
+            self.crosshairPoint = nil
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
 
         drawFrozenScreen()
         NSColor.black.withAlphaComponent(0.34).setFill()
-        bounds.fill()
 
         guard let selection = selectionRect,
               selection.width > 0,
               selection.height > 0 else {
+            bounds.fill()
             drawCaptureHint()
             drawCrosshairIfNeeded()
             return
         }
 
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: selection).addClip()
-        drawFrozenScreen()
-        NSGraphicsContext.restoreGraphicsState()
+        let shade = NSBezierPath(rect: bounds)
+        shade.appendRect(selection)
+        shade.windingRule = .evenOdd
+        shade.fill()
 
         NSColor.ttsAccent.withAlphaComponent(0.07).setFill()
         selection.fill()
@@ -254,12 +257,15 @@ final class ScreenshotOverlayView: NSView {
     }
 
     func updateCrosshair(at point: CGPoint) {
-        guard bounds.contains(point) else {
-            return
-        }
-
+        guard bounds.contains(point), point != crosshairPoint else { return }
+        if let crosshairPoint { invalidateCrosshair(at: crosshairPoint) }
         crosshairPoint = point
-        needsDisplay = true
+        invalidateCrosshair(at: point)
+    }
+
+    private func invalidateCrosshair(at point: CGPoint) {
+        // The longest arm is 18 pt plus its stroke and antialiasing.
+        setNeedsDisplay(CGRect(origin: point, size: .zero).insetBy(dx: -21, dy: -21))
     }
 
     private func drawFrozenScreen() {
@@ -415,10 +421,9 @@ final class ScreenshotOverlayView: NSView {
         NSColor.white.withAlphaComponent(0.95).setStroke()
         whitePath.stroke()
 
-        let accentPath = whitePath.copy() as! NSBezierPath
-        accentPath.lineWidth = 1.5
+        whitePath.lineWidth = 1.5
         NSColor.ttsSelectionAccent.setStroke()
-        accentPath.stroke()
+        whitePath.stroke()
     }
 
     private func clampedPoint(_ point: CGPoint) -> CGPoint {
@@ -579,6 +584,10 @@ final class ScreenshotAnnotationWindow: NSPanel {
         orderOut(nil)
         shieldWindows.forEach { $0.orderOut(nil) }
         shieldWindows.removeAll()
+    }
+
+    func stillDisplays(_ image: CGImage) -> Bool {
+        editorView.previewImage === image
     }
 
     private func copyResult() {
@@ -1190,7 +1199,7 @@ private final class ScreenshotAnnotationView: NSView {
 
     private var baseImage: CGImage
     private(set) var logicalSize: CGSize
-    private var previewImage: CGImage
+    private(set) var previewImage: CGImage?
     private var document = ScreenshotAnnotationDocument()
     private var selectedTool: ScreenshotAnnotationTool = .move
     private var dragStart: CGPoint?
@@ -1253,6 +1262,11 @@ private final class ScreenshotAnnotationView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
 
+        guard let previewImage else {
+            NSColor.black.setFill()
+            bounds.fill()
+            return
+        }
         let image = NSImage(cgImage: previewImage, size: bounds.size)
         image.draw(
             in: bounds,
@@ -1346,7 +1360,9 @@ private final class ScreenshotAnnotationView: NSView {
         case .arrow:
             document.append(.arrow(start: normalizedStart, end: normalizedEnd))
         case .mosaic:
-            document.append(.mosaic(start: normalizedStart, end: normalizedEnd))
+            if abs(end.x - dragStart.x) >= 1, abs(end.y - dragStart.y) >= 1 {
+                document.append(.mosaic(start: normalizedStart, end: normalizedEnd))
+            }
         case .text:
             break
         }
@@ -1418,11 +1434,8 @@ private final class ScreenshotAnnotationView: NSView {
 
     func renderedImage() -> CGImage? {
         commitPendingText()
-        return ScreenshotAnnotationRenderer.render(
-            baseImage: baseImage,
-            annotations: document.annotations,
-            logicalSize: logicalSize
-        )
+        // refreshPreview renders at full resolution after every document mutation.
+        return previewImage
     }
 
     private var resizeHandleHitWidth: CGFloat {
@@ -1612,7 +1625,7 @@ private final class ScreenshotAnnotationView: NSView {
             baseImage: baseImage,
             annotations: document.annotations,
             logicalSize: logicalSize
-        ) ?? baseImage
+        )
         onHistoryChanged?(document.canUndo)
         needsDisplay = true
     }

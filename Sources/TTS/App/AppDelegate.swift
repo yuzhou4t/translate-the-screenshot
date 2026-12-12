@@ -12,6 +12,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         configureStatusItem()
+        if CommandLine.arguments.contains("--verify-installation") {
+            // Exercise the actual menu-bar startup before registering global shortcuts,
+            // connecting accounts, pruning old files or requesting any permissions.
+            guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  statusItem?.button?.image != nil, popoverController != nil,
+                  CCSwitchHistoryReader.sqlURL != nil else {
+                print("TTS installation check failed: missing menu or bundled resources")
+                exit(EXIT_FAILURE)
+            }
+            print("TTS installation check passed (\(version))")
+            NSApp.terminate(nil)
+            return
+        }
         services.hotkeyManager.start()
         services.screenRecordingController.onStateChanged = { [weak self] in
             self?.updateStatusItemAppearance()
@@ -20,7 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showStatusPopover()
         }
         services.aiUsageStore.start()
-        ScreenshotArtifactRetention.pruneExpiredOverlayArtifacts()
+        if CommandLine.arguments.contains("--show-usage-history") {
+            services.aiUsageHistoryWindowController.show()
+        }
+        Task.detached(priority: .utility) {
+            ScreenshotArtifactRetention.pruneExpiredOverlayArtifacts()
+        }
         scheduleTranslationWarmUp()
     }
 
@@ -95,7 +113,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         popoverController = AIUsagePopoverController(
             usageStore: services.aiUsageStore,
-            tokenStore: services.aiUsageTokenStore,
             settingsStore: services.aiUsageSettingsStore,
             codexAccountSwitcherStore: services.codexAccountSwitcherStore,
             screenRecordingController: services.screenRecordingController,

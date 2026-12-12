@@ -82,8 +82,13 @@ struct InputTranslateView: View {
             .pickerStyle(.menu)
             .buttonStyle(.bordered)
             .labelsHidden()
-            .frame(width: 220)
+            .frame(width: 205)
 
+            if viewModel.translationDirection == .custom {
+                TextField("目标语言", text: $viewModel.targetLanguage)
+                    .frame(width: 115)
+                    .accessibilityLabel("自定义目标语言")
+            }
             Spacer()
 
             if viewModel.isTranslating {
@@ -92,15 +97,13 @@ struct InputTranslateView: View {
             }
 
             Button {
-                Task {
-                    await viewModel.translate()
-                }
+                viewModel.translate()
             } label: {
                 Label("翻译", systemImage: "arrow.right.circle")
             }
             .buttonStyle(TTSPrimaryButtonStyle())
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(viewModel.isTranslating)
+            .disabled(!viewModel.canTranslate)
         }
     }
 
@@ -160,40 +163,76 @@ struct InputTranslateView: View {
 
 @MainActor
 final class InputTranslateViewModel: ObservableObject {
-    @Published var inputText = ""
-    @Published var targetLanguage: String
-    @Published var translationDirection: TranslationDirection
-    @Published var resultItem: TranslationHistoryItem?
-    @Published var isTranslating = false
-    @Published var errorMessage: String?
+    @Published var inputText = "" { didSet { if inputText != oldValue { invalidateResult() } } }
+    @Published var targetLanguage: String { didSet { if targetLanguage != oldValue { invalidateResult() } } }
+    @Published var translationDirection: TranslationDirection {
+        didSet { if translationDirection != oldValue { invalidateResult() } }
+    }
+    @Published private(set) var resultItem: TranslationHistoryItem?
+    @Published private(set) var isTranslating = false
+    @Published private(set) var errorMessage: String?
 
-    private let translationService: TranslationService
+    typealias Translate = @MainActor (String, String?, String) async throws -> TranslationHistoryItem
+    private let request: Translate
+    private var pending: Task<Void, Never>?
 
-    init(translationService: TranslationService) {
-        self.translationService = translationService
-        targetLanguage = translationService.defaultTargetLanguage
-        translationDirection = TranslationDirection.inferred(from: translationService.defaultTargetLanguage)
+    convenience init(translationService: TranslationService) {
+        self.init(direction: translationService.defaultTranslationDirection, target: translationService.defaultTargetLanguage) {
+            text, source, target in
+            try await translationService.translate(text: text, sourceLanguage: source, targetLanguage: target,
+                                                   scenario: .input, mode: .input)
+        }
     }
 
-    func translate() async {
+    init(direction: TranslationDirection, target: String, request: @escaping Translate) {
+        targetLanguage = target
+        translationDirection = direction
+        self.request = request
+    }
+
+    deinit { pending?.cancel() }
+
+    private var target: String {
+        (translationDirection.targetLanguage ?? targetLanguage).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var canTranslate: Bool {
+        !isTranslating && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !target.isEmpty
+    }
+
+    @discardableResult
+    func translate() -> Task<Void, Never>? {
+        guard canTranslate else { return nil }
         isTranslating = true
         errorMessage = nil
-        defer {
-            isTranslating = false
+        let source = translationDirection.sourceLanguage
+        let task = Task { [weak self, request, inputText, target] in
+            do {
+                try Task.checkCancellation()
+                let item = try await request(inputText, source, target)
+                try Task.checkCancellation()
+                self?.resultItem = item
+            } catch {
+                guard !Task.isCancelled else { return }
+                if !(error is CancellationError) { self?.errorMessage = error.localizedDescription }
+            }
+            self?.isTranslating = false
+            self?.pending = nil
         }
+        pending = task
+        return task
+    }
 
-        do {
-            let item = try await translationService.translate(
-                text: inputText,
-                sourceLanguage: translationDirection.sourceLanguage,
-                targetLanguage: translationDirection.targetLanguage ?? targetLanguage,
-                scenario: .input,
-                mode: .input
-            )
-            resultItem = item
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+        if isTranslating { isTranslating = false }
+    }
+
+    private func invalidateResult() {
+        cancel()
+        if resultItem != nil { resultItem = nil }
+        if errorMessage != nil { errorMessage = nil }
     }
 
     func copyToPasteboard(_ text: String) {

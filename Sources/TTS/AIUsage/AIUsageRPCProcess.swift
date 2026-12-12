@@ -8,19 +8,25 @@ enum AIUsageBinaryLocator {
         "/Applications/ChatGPT.app/Contents/Resources/codex",
         NSString(string: "~/Applications/ChatGPT.app/Contents/Resources/codex").expandingTildeInPath,
         "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        NSString(string: "~/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").expandingTildeInPath,
         "/Applications/Codex.app/Contents/Resources/codex",
+        NSString(string: "~/Applications/Codex.app/Contents/Resources/codex").expandingTildeInPath,
     ]
 
     static func codexBinary(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        bundledCandidates: [String] = bundledCodexCandidates
+        bundledCandidates: [String] = bundledCodexCandidates,
+        fallbackCandidates: [String] = [
+            NSString(string: "~/.local/bin/codex").expandingTildeInPath,
+            "/opt/homebrew/bin/codex", "/usr/local/bin/codex"
+        ]
     ) -> String? {
         firstExecutable(
             named: "codex",
             candidates: bundledCandidates,
             environment: environment,
             preferCandidates: true
-        )
+        ) ?? fallbackCandidates.first(where: FileManager.default.isExecutableFile(atPath:))
     }
 
     static func grokBinary(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
@@ -50,6 +56,19 @@ enum AIUsageBinaryLocator {
         ].first(where: { FileManager.default.fileExists(atPath: $0) })
     }
 
+    static func antiGravityCLI(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        firstExecutable(
+            named: "agy",
+            candidates: [
+                NSString(string: "~/.local/bin/agy").expandingTildeInPath,
+                "/opt/homebrew/bin/agy",
+                "/usr/local/bin/agy",
+            ],
+            environment: environment,
+            preferCandidates: true
+        )
+    }
+
     private static func firstExecutable(
         named name: String,
         candidates: [String],
@@ -58,6 +77,7 @@ enum AIUsageBinaryLocator {
     ) -> String? {
         let pathCandidates = (environment["PATH"] ?? "")
             .split(separator: ":")
+            .filter { $0.hasPrefix("/") }
             .map { String($0) + "/" + name }
         let orderedCandidates = preferCandidates
             ? candidates + pathCandidates

@@ -55,6 +55,22 @@ struct AIUsageTests {
         #expect(binary == "/bin/sh")
     }
 
+    @Test("Finder can find a CLI outside its PATH and ignores relative directories")
+    func codexFinderBinarySearch() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let candidate = dir.appendingPathComponent("codex")
+        try FileManager.default.createSymbolicLink(atPath: candidate.path, withDestinationPath: "/bin/sh")
+        #expect(AIUsageBinaryLocator.codexBinary(environment: ["PATH": "."], bundledCandidates: [],
+                    fallbackCandidates: [candidate.path]) == candidate.path)
+        #expect(AIUsageBinaryLocator.codexBinary(environment: ["PATH": dir.path], bundledCandidates: [],
+                    fallbackCandidates: ["/bin/sh"]) == candidate.path)
+        #expect(AIUsageBinaryLocator.bundledCodexCandidates.contains {
+            $0.hasSuffix("/Applications/Codex.app/Contents/Resources/codex") && !$0.hasPrefix("/Applications/")
+        })
+    }
+
     @Test("Codex parses standard, Spark, and credits buckets")
     func codexParsing() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -214,39 +230,6 @@ struct AIUsageTests {
         }
     }
 
-    @Test("Codex local token reader uses the final cumulative count")
-    func codexLocalTokenParsing() throws {
-        let jsonl = #"""
-        {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":25,"output_tokens":10,"reasoning_output_tokens":4}}}}
-        {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":240,"cached_input_tokens":80,"output_tokens":60,"reasoning_output_tokens":18}}}}
-        """#
-
-        let counts = try #require(AIUsageLocalTokenReader.parseCodexSessionTail(Data(jsonl.utf8)))
-
-        #expect(counts.input == 240)
-        #expect(counts.cachedInput == 80)
-        #expect(counts.output == 60)
-        #expect(counts.reasoning == 18)
-    }
-
-    @Test("Grok local token reader filters by period and counts cached input")
-    func grokLocalTokenParsing() {
-        let jsonl = #"""
-        {"ts":"2026-08-18T10:00:00.000Z","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":100,"cached_prompt_tokens":40,"completion_tokens":20,"reasoning_tokens":8}}
-        {"ts":"2026-08-20T10:00:00.000Z","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":300,"cached_prompt_tokens":120,"completion_tokens":50,"reasoning_tokens":15}}
-        """#
-
-        let counts = AIUsageLocalTokenReader.parseGrokUnifiedLog(
-            Data(jsonl.utf8),
-            since: ISO8601DateFormatter().date(from: "2026-08-20T00:00:00Z")!
-        )
-
-        #expect(counts.input == 300)
-        #expect(counts.cachedInput == 120)
-        #expect(counts.output == 50)
-        #expect(counts.reasoning == 15)
-    }
-
     @Test("Grok live acceptance uses the installed CLI login when explicitly enabled")
     func grokLiveAcceptance() async throws {
         guard ProcessInfo.processInfo.environment["TTS_GROK_LIVE"] == "1",
@@ -302,6 +285,7 @@ struct AIUsageTests {
 
         var settings = AIUsageSettings.default
         settings.visibleProviderIDs = Set(AIUsageProviderID.allCases)
+        settings.providerOrder = [.grokBot, .cursor] + AIUsageProviderID.allCases.filter { $0 != .grokBot && $0 != .cursor }
         settings.didSeedProviderVisibility = true
         defaults.set(try JSONEncoder().encode(settings), forKey: "tts.aiUsage.settings.v1")
 
@@ -330,6 +314,12 @@ struct AIUsageTests {
                     .init(label: "Chat", usedFraction: 0.12),
                 ]
             ),
+            AIUsageSnapshot(providerID: .grokBot,
+                metrics: [.quotaWindow(label: "周额度", remainingFraction: 0.72, resetsAt: now.addingTimeInterval(210_000))],
+                planName: "测试数据", source: "界面测试", updatedAt: now),
+            AIUsageSnapshot(providerID: .cursor,
+                metrics: [.amount(label: "套餐额度", remaining: 12, limit: 20, unit: "USD", resetsAt: nil, isUnlimited: false, warnsWhenLow: true)],
+                planName: "测试数据", source: "界面测试", updatedAt: now),
             AIUsageSnapshot(
                 providerID: .deepSeek,
                 metrics: [.balance(label: "API 余额", total: 12.50, currency: "USD", paid: 10, granted: 2.5)],
@@ -370,7 +360,6 @@ struct AIUsageTests {
         )
         let rootView = AIUsagePopoverView(
             usageStore: usageStore,
-            tokenStore: AIUsageTokenStore(),
             settingsStore: settingsStore,
             codexAccountSwitcherStore: CodexAccountSwitcherStore(),
             screenRecordingController: ScreenRecordingController(
@@ -411,8 +400,7 @@ struct AIUsageTests {
                 AIUsageProviderDetailView(
                     providerID: .grok,
                     state: grokState,
-                    tokenStore: AIUsageTokenStore(),
-                    codexAccountSwitcherStore: CodexAccountSwitcherStore(),
+                            codexAccountSwitcherStore: CodexAccountSwitcherStore(),
                     onBack: {},
                     onRefresh: {}
                 )
@@ -559,13 +547,54 @@ struct AIUsageTests {
         let output = """
         321 /Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos --csrf_token secret-value --extension_server_port 4567 --extension_server_csrf_token extension-secret
         654 /usr/bin/unrelated --csrf_token ignore-me
+        987 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --read_host_bridge_token_from_stdin
         """
 
         let processes = AntiGravityUsageProvider.processes(from: output)
 
-        #expect(processes.count == 1)
-        #expect(processes[0].pid == 321)
-        #expect(processes[0].extensionPort == 4567)
+        #expect(processes.map(\.pid) == [321, 987])
+        #expect(processes.first?.extensionPort == 4567)
+        #expect(processes.last?.csrfToken == nil)
+    }
+
+    @Test("AntiGravity CLI usage preserves measured windows and separate model groups")
+    func antiGravityCLIParsing() throws {
+        let json = #"""
+        {
+          "status": "SUCCESS",
+          "command": {
+            "name": "usage",
+            "data": {"groups": [
+              {"name": "Gemini Models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.5928, "reset_time": "2026-12-01T00:00:00Z"},
+                {"window": "5h", "remaining_fraction": 0},
+                {"window": "future", "disabled": true, "remaining_fraction": 1}
+              ]},
+              {"name": "Claude and GPT models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 1},
+                {"window": "5h"}
+              ]},
+              {"name": "Gemini 4 Argon", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.1}
+              ]}
+            ]}
+          }
+        }
+        """#
+        let snapshot = try AntiGravityUsageProvider.parseCLIUsage(data: Data(json.utf8), now: .now)
+        #expect(snapshot.source == AntiGravityUsageProvider.cliSource)
+        #expect(snapshot.planName == nil)
+        #expect(snapshot.metrics.map(\.label) == ["Gemini · 周", "Gemini · 5 小时", "Claude / GPT · 周", "Gemini 4 Argon · 周"])
+        #expect(snapshot.metrics.map(\.remainingFraction) == [0.5928, 0, 1, 0.1])
+        #expect(snapshot.metrics.first == .quotaWindow(
+            label: "Gemini · 周", remainingFraction: 0.5928,
+            resetsAt: ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z")
+        ))
+
+        let reportWithoutQuota = #"{"status":"SUCCESS","response":"No quota report"}"#
+        #expect(throws: AIUsageFailure.self) {
+            try AntiGravityUsageProvider.parseCLIUsage(data: Data(reportWithoutQuota.utf8), now: .now)
+        }
     }
 
     @Test("AntiGravity live acceptance uses the running local service when explicitly enabled")
@@ -582,6 +611,119 @@ struct AIUsageTests {
             guard let remaining = metric.remainingFraction else { return true }
             return (0...1).contains(remaining)
         })
+    }
+
+    @Test("Obsolete Cursor dollar cache is discarded without dropping other providers")
+    @MainActor func obsoleteCursorCacheMigration() throws {
+        let suite = "TTSTests.CursorCache.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snapshots = [
+            AIUsageSnapshot(providerID: .cursor,
+                metrics: [.amount(label: "套餐额度", remaining: 0, limit: 70, unit: "USD", resetsAt: nil, isUnlimited: false, warnsWhenLow: true)],
+                planName: nil, source: "Old cache", updatedAt: .now),
+            AIUsageSnapshot(providerID: .grok, metrics: [.quotaWindow(label: "周额度", remainingFraction: 0.5, resetsAt: nil)],
+                planName: nil, source: "Cache", updatedAt: .now),
+        ]
+        defaults.set(try JSONEncoder().encode(snapshots), forKey: "tts.aiUsage.snapshotCache.v2")
+        let store = AIUsageStore(settingsStore: AIUsageSettingsStore(userDefaults: defaults),
+            providerRegistry: FakeAIUsageProviderResolver(providers: [:]), userDefaults: defaults)
+        #expect(store.states[.cursor] == nil)
+        #expect(store.states[.grok]?.snapshot != nil)
+    }
+
+    @Test("A detail refresh can run while another provider is still loading")
+    @MainActor func detailRefreshDuringBulkRefresh() async throws {
+        let suite = "TTSTests.DetailRefresh.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.codex])
+        let gate = CursorRefreshRaceGate()
+        let resolver = FakeAIUsageProviderResolver(providers: [
+            .codex: FakeAIUsageProvider(id: .codex) { try await gate.fetch() },
+            .cursor: FakeAIUsageProvider(id: .cursor) { try await gate.fetch() },
+        ])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        let bulk = Task { await store.refreshAll() }
+        await gate.waitForFirstRequest()
+        await store.refreshDetail(.codex)
+        #expect(store.states[.codex]?.isRefreshing == true)
+        settings.setProviderVisible(true, id: .cursor)
+        await store.refreshDetail(.cursor)
+        #expect(store.states[.cursor]?.snapshot?.metrics.first?.remainingFraction == 0.7)
+        await gate.releaseFirstRequest()
+        await bulk.value
+        #expect(store.states[.cursor]?.failure == nil)
+    }
+
+    @Test("A previous background failure cannot overwrite a newly connected Cursor snapshot")
+    @MainActor func cursorReconnectWinsOverOlderRefresh() async throws {
+        let suite = "TTSTests.CursorReconnect.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.cursor])
+        let gate = CursorRefreshRaceGate()
+        let resolver = FakeAIUsageProviderResolver(providers: [
+            .cursor: FakeAIUsageProvider(id: .cursor) { try await gate.fetch() },
+        ])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        let oldRefresh = Task { await store.refreshAll() }
+        await gate.waitForFirstRequest()
+        await store.refreshProvider(.cursor)
+        await gate.releaseFirstRequest()
+        await oldRefresh.value
+        #expect(store.states[.cursor]?.failure == nil)
+        #expect(store.states[.cursor]?.snapshot?.metrics.first?.remainingFraction == 0.7)
+    }
+
+    @MainActor @Test("Old Codex results cannot replace the new account or survive a hidden account change")
+    func codexSwitchDuringBulkRefresh() async throws {
+        let suite = "TTSTests.CodexRace.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.codex])
+        let gate = CursorRefreshRaceGate()
+        let old = FakeAIUsageProvider(id: .codex) { try await gate.fetch() }
+        let resolver = FakeAIUsageProviderResolver(providers: [.codex: old])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        let first = Task { await store.refreshAll() }
+        await gate.waitForFirstRequest()
+        resolver.providers[.codex] = FakeAIUsageProvider(id: .codex) {
+            AIUsageSnapshot(providerID: .codex,
+                metrics: [.quotaWindow(label: "5 小时", remainingFraction: 0.8, resetsAt: nil)],
+                planName: "New plan", source: "fixture", updatedAt: .now)
+        }
+        await store.credentialsDidChange(for: .codex)?.value
+        #expect(store.states[.codex]?.snapshot?.planName == "New plan")
+        await gate.releaseFirstRequest()
+        await first.value
+        #expect(store.states[.codex]?.failure == nil)
+        #expect(store.states[.codex]?.snapshot?.planName == "New plan")
+        settings.setProviderVisible(false, id: .codex)
+        #expect(store.credentialsDidChange(for: .codex) == nil)
+        #expect(store.states[.codex] == nil)
+        let reloaded = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        #expect(reloaded.states[.codex] == nil)
+    }
+
+    @MainActor @Test("Failed providers respect refresh intervals and do not trigger a full popover refresh")
+    func staleUsageIsCheckedPerProvider() async throws {
+        let suite = "TTSTests.StaleUsage.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AIUsageSettingsStore(userDefaults: defaults)
+        settings.seedInitialProviderVisibility([.grok])
+        let resolver = FakeAIUsageProviderResolver(providers: [:])
+        let store = AIUsageStore(settingsStore: settings, providerRegistry: resolver, userDefaults: defaults)
+        await store.refreshAll()
+        let attempt = try #require(store.states[.grok]?.lastAttemptAt)
+        #expect(store.staleProviderIDs(at: attempt.addingTimeInterval(30)).isEmpty)
+        settings.setProviderVisible(true, id: .codex)
+        #expect(store.staleProviderIDs(at: attempt.addingTimeInterval(30)) == [.codex])
+        #expect(Set(store.staleProviderIDs(at: attempt.addingTimeInterval(61))) == [.codex, .grok])
     }
 
     @Test("Settings preserve order and keep newly registered providers hidden")
@@ -640,6 +782,11 @@ struct AIUsageTests {
 
         let first = try registry.makeProvider(for: .deepSeek) as? DeepSeekUsageProvider
         #expect(first?.apiKey == "monitor-key")
+        secrets.locked.insert(AIUsageProviderRegistry.deepSeekUsageKeyAccount)
+        #expect(throws: AIUsageFailure.self) { try registry.makeProvider(for: .deepSeek) }
+        #expect(secrets.loadCount == 2)
+        #expect(secrets.interactionRequests == [false, false])
+        secrets.locked.removeAll()
 
         secrets.values.removeValue(forKey: AIUsageProviderRegistry.deepSeekUsageKeyAccount)
         let fallback = try registry.makeProvider(for: .deepSeek) as? DeepSeekUsageProvider
@@ -1194,6 +1341,8 @@ private final class FakeCodexDesktop: CodexDesktopControlling {
 private final class FakeAIUsageSecretReader: AIUsageSecretReading {
     var values: [String: String]
     private(set) var loadCount = 0
+    var locked = Set<String>()
+    private(set) var interactionRequests: [Bool] = []
 
     init(values: [String: String]) {
         self.values = values
@@ -1203,8 +1352,10 @@ private final class FakeAIUsageSecretReader: AIUsageSecretReading {
         values[account]?.isEmpty == false
     }
 
-    func loadAPIKey(account: String) throws -> String? {
+    func loadAPIKey(account: String, allowInteraction: Bool) throws -> String? {
         loadCount += 1
+        interactionRequests.append(allowInteraction)
+        if locked.contains(account) { throw KeychainServiceError.invalidData }
         return values[account]
     }
 }
@@ -1253,5 +1404,30 @@ private final class FakeAIUsageProviderResolver: AIUsageProviderResolving {
         }
         return provider
     }
+}
+private actor CursorRefreshRaceGate {
+    private var calls = 0
+    private var first: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func fetch() async throws -> AIUsageSnapshot {
+        calls += 1
+        if calls == 1 {
+            await withCheckedContinuation { continuation in
+                first = continuation
+                waiter?.resume()
+                waiter = nil
+            }
+            throw AIUsageFailure.authentication("Old background failure")
+        }
+        return AIUsageSnapshot(providerID: .cursor,
+            metrics: [.quotaWindow(label: "Cursor 模型", remainingFraction: 0.7, resetsAt: nil)],
+            planName: nil, source: "Connected", updatedAt: .now)
+    }
+    func waitForFirstRequest() async {
+        if first != nil { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+    func releaseFirstRequest() { first?.resume(); first = nil }
 }
 #endif

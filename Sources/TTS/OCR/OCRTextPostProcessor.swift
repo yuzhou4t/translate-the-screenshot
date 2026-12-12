@@ -215,39 +215,22 @@ struct OCRTextPostProcessor: Sendable {
             return ""
         }
 
+        merged.reserveCapacity(trimmedLines.reduce(0) { $0 + $1.utf8.count + 1 })
         for line in trimmedLines.dropFirst() {
             if !aggressive && !shouldMergePlainTextLine(previous: merged, next: line) {
                 merged += "\n" + line
                 continue
             }
 
-            merged = joinLineFragments(merged, line)
+            if hasHyphenatedEnglishBreak(merged, line) {
+                merged.removeLast()
+            } else if !shouldJoinWithoutSpace(merged.last, line.first) {
+                merged.append(" ")
+            }
+            merged.append(line)
         }
 
         return normalizeMixedSpacing(merged)
-    }
-
-    private func joinLineFragments(_ lhs: String, _ rhs: String) -> String {
-        guard !lhs.isEmpty else {
-            return rhs
-        }
-        guard !rhs.isEmpty else {
-            return lhs
-        }
-
-        if hasHyphenatedEnglishBreak(lhs, rhs) {
-            return String(lhs.dropLast()) + rhs
-        }
-
-        if shouldJoinWithoutSpace(lhs.last, rhs.first) {
-            return lhs + rhs
-        }
-
-        if let rhsFirst = rhs.first, isClosingPunctuation(rhsFirst) {
-            return lhs + rhs
-        }
-
-        return lhs + " " + rhs
     }
 
     private func shouldMergePlainTextLine(previous: String, next: String) -> Bool {
@@ -259,7 +242,7 @@ struct OCRTextPostProcessor: Sendable {
             return false
         }
 
-        if previous.count <= 36 {
+        if previous.prefix(37).count <= 36 {
             return true
         }
 
@@ -496,40 +479,39 @@ struct OCRTextPostProcessor: Sendable {
         return nil
     }
 
+    // A literal placeholder in the input is protected too. Neither pass rescans
+    // previously replaced text, including placeholder-like text inside a URL.
+    private static let urlPattern = try! NSRegularExpression(pattern: #"https?://\S+|www\.\S+|__TTS_URL_[0-9]+__"#)
+    private static let placeholder = try! NSRegularExpression(pattern: #"__TTS_URL_[0-9]+__"#)
+
     private func protectURLs(in text: String) -> (text: String, replacements: [String: String]) {
-        let pattern = #"https?://\S+|www\.\S+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return (text, [:])
+        guard text.contains("://") || text.contains("www.") else { return (text, [:]) }
+        var values = [String: String]()
+        let rewritten = replacingMatches(of: Self.urlPattern, in: text) { original in
+            let key = "__TTS_URL_\(values.count)__"
+            values[key] = original
+            return key
         }
-
-        let nsText = text as NSString
-        let matches = regex.matches(
-            in: text,
-            range: NSRange(location: 0, length: nsText.length)
-        )
-
-        guard !matches.isEmpty else {
-            return (text, [:])
-        }
-
-        var rewritten = text
-        var replacements: [String: String] = [:]
-
-        for (index, match) in matches.enumerated().reversed() {
-            let original = nsText.substring(with: match.range)
-            let token = "__TTS_URL_\(index)__"
-            let range = Range(match.range, in: rewritten)!
-            rewritten.replaceSubrange(range, with: token)
-            replacements[token] = original
-        }
-
-        return (rewritten, replacements)
+        return (rewritten, values)
     }
 
     private func restoreURLs(in text: String, replacements: [String: String]) -> String {
-        replacements.reduce(text) { partial, pair in
-            partial.replacingOccurrences(of: pair.key, with: pair.value)
+        guard !replacements.isEmpty else { return text }
+        return replacingMatches(of: Self.placeholder, in: text) { replacements[$0] ?? $0 }
+    }
+
+    private func replacingMatches(
+        of pattern: NSRegularExpression, in text: String, transform: (String) -> String
+    ) -> String {
+        let source = text as NSString
+        var output = ""
+        var offset = 0
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            output += source.substring(with: NSRange(location: offset, length: match.range.location - offset))
+            output += transform(source.substring(with: match.range))
+            offset = NSMaxRange(match.range)
         }
+        return offset == 0 ? text : output + source.substring(from: offset)
     }
 
     private func trimTrailingWhitespace(_ line: String) -> String {
