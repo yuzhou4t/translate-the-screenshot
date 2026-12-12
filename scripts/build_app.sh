@@ -25,11 +25,15 @@ fi
 BUILD_ARGS=(-c release --disable-sandbox -debug-info-format none)
 if [[ "${TTS_UNIVERSAL:-0}" == "1" ]]; then
   BUILD_ARGS+=(--arch arm64 --arch x86_64 --scratch-path "${ROOT_DIR}/build/universal")
+  # A public package must not replace the locally signed application.
+  if [[ "${CODESIGN_IDENTITY}" == "-" ]]; then
+    APP_DIR="${ROOT_DIR}/build/distribution/TTS.app"
+  fi
 fi
 swift build "${BUILD_ARGS[@]}"
 EXECUTABLE="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/tts"
 
-rm -rf "${APP_DIR}" "${ROOT_DIR}/build/Release/tts.app"
+rm -rf "${APP_DIR}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
 cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/TTS"
@@ -52,6 +56,7 @@ sed \
   "${ROOT_DIR}/App/Info.plist" > "${APP_DIR}/Contents/Info.plist"
 
 /usr/bin/codesign --force --sign "${CODESIGN_IDENTITY}" "${APP_DIR}" >/dev/null
+/usr/bin/codesign --verify --strict --deep --all-architectures "${APP_DIR}"
 
 if [[ "${CODESIGN_IDENTITY}" == "-" ]]; then
   echo "warning: ad hoc signature; not Developer ID signed or notarized. Permissions may need to be granted again after updates." >&2
