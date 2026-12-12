@@ -112,7 +112,7 @@ class Accounts:
             self._save(identity, read_login(self.home))
             return identity
 
-    def register(self):
+    def register(self, expected_key=None):
         """The official CLI owns the interactive browser login in an isolated profile."""
         with SESSION_LOCK, exclusive(self.folder / "switch.lock"):
             with tempfile.TemporaryDirectory(dir=self.folder) as name:
@@ -131,6 +131,21 @@ class Accounts:
                 if status.returncode:
                     raise UserError("浏览器登录未完成。当前账号未变更。")
                 identity = self.verify(home)
+                if expected_key is not None and (
+                    identity.key != expected_key or expected_key not in self.list()
+                ):
+                    raise UserError("浏览器登录与所选账号不一致，未保存此次登录。")
+                # A new browser login must not silently switch an active CLI.
+                # Keep its exact encrypted backup until the next validated switch,
+                # even when the old session can no longer be checked online.
+                if identity.key in self.list() and (self.home / "auth.json").is_file():
+                    try:
+                        encrypted = (self.folder / (identity.key + ".dpapi")).read_bytes()
+                        previous = self.crypto.CryptUnprotectData(encrypted, None, None, None, 1)[1]
+                    except Exception:
+                        previous = None  # Permit recovery of a missing or damaged profile.
+                    if previous is not None and previous == read_login(self.home):
+                        atomic_bytes(self.folder / (identity.key + ".previous.dpapi"), encrypted)
                 self._save(identity, read_login(home))
                 return identity
 
@@ -141,6 +156,21 @@ class Accounts:
                 del entries[key]
                 atomic_json(self.registry, [asdict(i) for i in entries.values()])
                 (self.folder / (key + ".dpapi")).unlink(missing_ok=True)
+                (self.folder / (key + ".previous.dpapi")).unlink(missing_ok=True)
+
+    def _known_file(self, data):
+        # An expired login may no longer be readable via the online account API.
+        # Leaving it is safe only if the exact original is already backed up.
+        for key in self.list():
+            for suffix in (".dpapi", ".previous.dpapi"):
+                try:
+                    encrypted = (self.folder / (key + suffix)).read_bytes()
+                    saved = self.crypto.CryptUnprotectData(encrypted, None, None, None, 1)[1]
+                except Exception:
+                    continue
+                if saved == data:
+                    return True
+        return False
 
     def switch(self, key):
         with SESSION_LOCK, exclusive(self.folder / "switch.lock"):
@@ -150,11 +180,20 @@ class Accounts:
             current_file = self.home / "auth.json"
             original = None
             if current_file.exists() or current_file.is_symlink():
-                current = self.verify(self.home)
                 original = read_login(self.home)
-                self._save(current, original)
-                if current.key == expected.key:
-                    return current
+                try:
+                    current = self.verify(self.home)
+                except UserError:
+                    if not self._known_file(original):
+                        raise UserError(
+                            "无法核对当前登录，且没有匹配的备份。请先在 Codex 中重新登录。"
+                        ) from None
+                else:
+                    if read_login(self.home) != original:
+                        raise UserError("登录文件刚刚发生变化，已取消切换。")
+                    self._save(current, original)
+                    if current.key == expected.key:
+                        return current
             elif (
                 self.home.is_symlink()
                 or not self.home.is_dir()
@@ -166,7 +205,13 @@ class Accounts:
                 encrypted = (self.folder / (key + ".dpapi")).read_bytes()
                 data = self.crypto.CryptUnprotectData(encrypted, None, None, None, 1)[1]
                 atomic_bytes(candidate / "auth.json", data)
-                if self.verify(candidate).key != expected.key:
+                try:
+                    verified = self.verify(candidate)
+                except UserError:
+                    raise UserError(
+                        "目标账号无法在线验证。请检查网络，或选中该账号后点击“重新登录”。"
+                    ) from None
+                if verified.key != expected.key:
                     raise UserError("校验结果与目标账号不一致，未切换。请重新添加该账号。")
                 data = read_login(candidate)
                 self._save(expected, data)
@@ -189,4 +234,9 @@ class Accounts:
                 else:
                     atomic_bytes(current_file, original)
                 raise UserError("目标账号验证失败，已恢复原登录。请重新登记目标账号。") from None
+            for account_key in self.list():
+                try:
+                    (self.folder / (account_key + ".previous.dpapi")).unlink(missing_ok=True)
+                except OSError:
+                    pass  # A locked backup cannot invalidate a successful switch.
             return expected

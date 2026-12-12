@@ -661,7 +661,7 @@ class SettingsPanel(Window):
         self.account_list.setMinimumHeight(160)
         area.addWidget(self.account_list)
         self.reopen = QCheckBox("成功切换后从 Windows 开始菜单重新打开 Codex")
-        area.addWidget(self.reopen)
+        area.addLayout(row(self.reopen, None, button("重新登录", lambda: self.account_job("renew"), "link")))
         area.addLayout(
             row(
                 button("登记当前账号", lambda: self.account_job("remember")),
@@ -694,7 +694,7 @@ class SettingsPanel(Window):
             return
         item = self.account_list.currentItem()
         params = ()
-        if action in ("switch", "remove"):
+        if action in ("switch", "remove", "renew"):
             if item is None:
                 self.notify("请先选中一个账号。")
                 return
@@ -703,6 +703,8 @@ class SettingsPanel(Window):
                 if action == "remove"
                 else "请先保存任务并退出所有 Codex 窗口。本次将备份当前登录并切换至所选账号。"
             )
+            if action == "renew":
+                message = "将在浏览器中为此账号重新登录。只有身份相符时才会更新已登记的副本，当前登录不变。"
             if not question(self, item.text(), message):
                 return
             params = (item.data(Qt.UserRole),)
@@ -711,7 +713,7 @@ class SettingsPanel(Window):
         if action == "switch":
             self.ctx.quota.invalidate("codex")
         self.notify("正在处理账号… 如弹出浏览器，请在官方页面完成登录。")
-        task = getattr(self.ctx.accounts, action)
+        task = getattr(self.ctx.accounts, "register" if action == "renew" else action)
 
         def finish(message):
             self.ctx.quota.switching = False
@@ -727,6 +729,7 @@ class SettingsPanel(Window):
             if action in ("current", "remember", "switch"):
                 self.current_account.setText("当前账号 · " + identity.label)
             message = {
+                "renew": "已更新登记的登录",
                 "current": "账号已核对",
                 "switch": "切换成功",
                 "register": "已登记",

@@ -239,6 +239,68 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.current.read_bytes(), self.one)
         self.assertNotIn("mock", self.manager.registry.read_text())
 
+    def test_expired_known_login_can_switch_to_online_target(self):
+        def verify(home):
+            if (home / "auth.json").read_bytes() == self.one:
+                raise UserError("expired")
+            return self.b
+
+        self.manager.verify = verify
+        self.assertEqual(self.manager.switch(self.b.key), self.b)
+        self.assertEqual(self.current.read_bytes(), self.two)
+
+    def test_unknown_unverifiable_current_login_is_never_overwritten(self):
+        unknown = b'{"mock":"C"}'
+        self.current.write_bytes(unknown)
+
+        def verify(home):
+            if home == self.home:
+                raise UserError("expired")
+            return self.b
+
+        self.manager.verify = verify
+        with self.assertRaises(UserError):
+            self.manager.switch(self.b.key)
+        self.assertEqual(self.current.read_bytes(), unknown)
+
+    def test_renewing_an_expired_active_profile_does_not_strand_it(self):
+        renewal = b'{"mock":"renewed A"}'
+
+        def login(*args, **kwargs):
+            (kwargs["cwd"] / "auth.json").write_bytes(renewal)
+            return SimpleNamespace(returncode=0)
+
+        def verify(home):
+            data = (home / "auth.json").read_bytes()
+            if data == self.one:
+                raise UserError("expired")
+            return self.a if data == renewal else self.b
+
+        self.manager.verify = verify
+        with (
+            patch("tts_win.accounts.cli.executable", return_value="codex.exe"),
+            patch("tts_win.accounts.subprocess.run", side_effect=login),
+        ):
+            self.assertEqual(self.manager.register(self.a.key), self.a)
+        self.assertEqual(self.current.read_bytes(), self.one)
+        self.assertEqual(self.manager.switch(self.a.key), self.a)
+        self.assertEqual(self.current.read_bytes(), renewal)
+        self.assertFalse(list(self.manager.folder.glob("*.previous.dpapi")))
+
+    def test_reregister_wrong_browser_identity_leaves_stored_target_unchanged(self):
+        def login(*args, **kwargs):
+            (kwargs["cwd"] / "auth.json").write_bytes(self.one)
+            return SimpleNamespace(returncode=0)
+
+        with (
+            patch("tts_win.accounts.cli.executable", return_value="codex.exe"),
+            patch("tts_win.accounts.subprocess.run", side_effect=login),
+        ):
+            with self.assertRaisesRegex(UserError, "不一致"):
+                self.manager.register(self.b.key)
+        self.assertEqual(self.manager.switch(self.b.key), self.b)
+        self.assertEqual(self.current.read_bytes(), self.two)
+
     def test_wrong_identity_rejected(self):
         self.manager.verify = lambda p: self.a
         with self.assertRaisesRegex(UserError, "不一致"):
