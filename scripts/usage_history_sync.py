@@ -1,4 +1,4 @@
-"""Monthly Mac collector. Files/commands come from the user's private local config."""
+"""Daily Mac collector. Files/commands come from the user's private local config."""
 import argparse
 import base64
 import datetime as dt
@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from usage_history import atomic_json, cursor_csv, cycle, export_cc, save_snapshot, snapshot_time
+from usage_history import atomic_json, cycle, export_cc, save_snapshot, snapshot_time
 
 
 def run(config_path, force=False):
@@ -25,9 +25,10 @@ def run(config_path, force=False):
     statuses = state.get('sources', {})
     errors = []
     def save_source(name, action):
+        target = cycle(now.astimezone(dt.timezone(dt.timedelta(hours=8)))) if name == 'Cursor' else local_day
         previous = statuses.get(name, {})
         if not force:
-            if previous.get('cycle') == cycle():
+            if previous.get('cycle') == target and previous.get('status') == 'ok':
                 return
             # A sleeping/offline peer or expired login is retried at most daily.
             if previous.get('attemptDate') == local_day:
@@ -35,24 +36,32 @@ def run(config_path, force=False):
         try:
             data = action()
             stamp = snapshot_time(data)
-            if stamp.astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat() < cycle():
+            if stamp.astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat() < target:
                 raise ValueError('Source export is out of date')
             name_hash = hashlib.sha256(data['sourceID'].encode()).hexdigest()
             output = folder/(name_hash+'.json')
             save_snapshot(output, data)
-            statuses[name] = dict(cycle=cycle(), attemptDate=local_day,
+            statuses[name] = dict(cycle=target, attemptDate=local_day,
                 updatedAt=now.isoformat(timespec='seconds'), status='ok')
         except Exception:
             # Do not persist subprocess output: it might contain private page content.
-            messages = {'Mac':'Mac 的 CC Switch 导入失败，已有数据已保留。',
+            messages = {'Native':'本机原生用量更新失败，已有记录已保留。', 'Mac':'Mac 的 CC Switch 导入失败，已有数据已保留。',
                 'Windows':'Windows 暂不可达或导出失败，已有数据已保留。',
-                'Cursor':'Cursor 自动导入失败，请确认 ego 浏览器中账号仍已登录。已有数据已保留。'}
+                'Cursor':'Cursor 导出或账号核对失败，请检查 Ego Lite 登录和账号。已有数据已保留。'}
             statuses[name] = dict(cycle=previous.get('cycle'), attemptDate=local_day,
                 updatedAt=previous.get('updatedAt'), status='error', message=messages[name])
             errors.append(name)
-        atomic_json(status_path, dict(enabled=True, schedule='每月 15 日 09:10（上海时间）', sources=statuses))
+        atomic_json(status_path, dict(enabled=True, schedule='每天 09:10 · Cursor 每月 15 日', sources=statuses))
 
-    save_source('Mac', lambda: export_cc(config['database'], config['sql'], config['deviceID'], 'Mac'))
+    def native():
+        from native_usage import native_snapshot
+        return native_snapshot(Path(config_path).with_name('native-cache.state'), config['deviceID'], database=config['database'])
+    save_source('Native', native)
+    def mac():
+        from native_usage import enrich_history
+        data = export_cc(config['database'], config['sql'], config['deviceID'], 'Mac', timing=False)
+        return enrich_history(data, Path(config_path).with_name('native-cache.state'))
+    save_source('Mac', mac)
     if remote := config.get('windows'):
         def windows():
             def quote(s): return "'"+s.replace("'", "''")+"'"
@@ -71,14 +80,8 @@ def run(config_path, force=False):
         save_source('Windows', windows)
     if config.get('ego'):
         def cursor():
-            sync_dir = Path(config_path).parent
-            entry = "await import("+json.dumps((sync_dir/'usage_history_cursor.mjs').as_uri())+")"
-            subprocess.run([config['ego'],'nodejs','-e',entry],capture_output=True,timeout=100,check=True)
-            meta = json.loads((sync_dir/'cursor-meta.state').read_text())
-            data = cursor_csv(sync_dir/'cursor-latest.csv', meta['accountHash'])
-            data['sourceID'] = 'cursor-account:'+meta['accountHash']
-            # Keep a single bounded CSV, replaced on the next successful export.
-            return data
+            from cursor_history import export_cursor
+            return export_cursor(config, Path(config_path).parent)
         save_source('Cursor', cursor)
     print(json.dumps(dict(status='error' if errors else 'ok', failed=errors)))
     return 1 if errors else 0

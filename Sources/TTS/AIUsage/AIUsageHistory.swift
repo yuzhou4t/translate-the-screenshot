@@ -21,6 +21,34 @@ struct AIUsageHistoryRecord: Codable, Sendable {
     var estimatedSpeedDurationMs: Int64? = nil
     var estimatedSpeedSamples: Int64? = nil
     var speedTimingSource: String? = nil
+    var project: String? = nil
+    var projectID: String? = nil
+    var localSessions: Int64? = nil
+    var reasoningTokens: Int64? = nil
+    var projectParts: [ProjectPart]? = nil
+
+    struct ProjectPart: Codable, Sendable {
+        var projectID: String?
+        var project: String?
+        var counts: [Int64]
+    }
+
+    var counters: [Int64] { [requests, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens] }
+
+    func projectRows() -> [Self] {
+        guard let parts = projectParts else { return [self] }
+        return parts.map { part in
+            let n = part.counts
+            var row = Self(day: day, tool: tool, model: model, requests: n[0], inputTokens: n[1],
+                outputTokens: n[2], cacheReadTokens: n[3], cacheWriteTokens: n[4],
+                totalTokens: n.dropFirst().reduce(0,+), missingTokenRows: 0)
+            if parts.count == 1 { row = self }
+            row.projectID = part.projectID
+            row.project = part.project
+            row.projectParts = nil
+            return row
+        }
+    }
 
     private static let toolNames = [
         "codex": "Codex", "agy": "Antigravity", "gemini": "Gemini CLI",
@@ -34,8 +62,9 @@ struct AIUsageHistoryRecord: Codable, Sendable {
         let day: String
         let tool: String
         let model: String
+        let projectID: String?
     }
-    var bucket: Bucket { Bucket(day: day, tool: tool, model: model) }
+    var bucket: Bucket { Bucket(day: day, tool: tool, model: model, projectID: projectID) }
 }
 
 /// Keep measured generation time and estimated session duration separate when combining models/devices.
@@ -49,7 +78,7 @@ struct AIUsageHistorySpeed: Sendable {
     private(set) var nativeTextSamples: Int64 = 0
     private var nativeTextOutput: Int64 = 0
     private var nativeStreamingMs: Int64 = 0
-    private var nativeOverallSamples: Int64 = 0
+    private var codexSamples: Int64 = 0
     private struct DayRange: Sendable {
         var first = ""
         var last = ""
@@ -62,7 +91,6 @@ struct AIUsageHistorySpeed: Sendable {
         var text: String { "\(first) 至 \(last)" }
     }
     private var measuredDays = DayRange()
-    private var estimatedDays = DayRange()
     private var nativeDays = DayRange()
 
     init(_ records: [AIUsageHistoryRecord] = []) {
@@ -74,9 +102,10 @@ struct AIUsageHistorySpeed: Sendable {
             nativeTextOutput += r.speedOutputTokens ?? 0
             nativeStreamingMs += r.speedGenerationMs ?? 0
             nativeTextSamples += r.speedSamples ?? 0
-            nativeOverallSamples += r.estimatedSpeedSamples ?? 0
+
             if (r.speedSamples ?? 0) > 0 { nativeDays.include(r.day) }
         } else {
+            if r.speedTimingSource == "codex-native" { codexSamples += r.speedSamples ?? 0 }
             output += r.speedOutputTokens ?? 0
             generationMs += r.speedGenerationMs ?? 0
             samples += r.speedSamples ?? 0
@@ -85,41 +114,38 @@ struct AIUsageHistorySpeed: Sendable {
         estimatedOutput += r.estimatedSpeedOutputTokens ?? 0
         estimatedDurationMs += r.estimatedSpeedDurationMs ?? 0
         estimatedSamples += r.estimatedSpeedSamples ?? 0
-        if (r.estimatedSpeedSamples ?? 0) > 0 { estimatedDays.include(r.day) }
     }
 
     var measuredRate: Double? { samples > 0 && generationMs > 0 ? Double(output) * 1000 / Double(generationMs) : nil }
     var estimatedRate: Double? { estimatedSamples > 0 && estimatedDurationMs > 0 ? Double(estimatedOutput) * 1000 / Double(estimatedDurationMs) : nil }
     var nativeTextRate: Double? { nativeTextSamples > 0 && nativeStreamingMs > 0 ? Double(nativeTextOutput) * 1000 / Double(nativeStreamingMs) : nil }
-    // The comparison column always uses output / total elapsed time, including wait.
-    // Generation-only and native text clocks remain supplementary and never replace it.
-    var isEstimated: Bool { estimatedRate != nil }
-    var hasValue: Bool { estimatedRate != nil }
+    var sampleCount: Int64 { samples + nativeTextSamples }
+    var generationRate: Double? {
+        let ms = generationMs + nativeStreamingMs
+        guard sampleCount > 0, ms > 0 else { return nil }
+        return Double(output + nativeTextOutput) * 1000 / Double(ms)
+    }
+    var isEstimated: Bool { codexSamples > 0 }
+    var hasValue: Bool { generationRate != nil }
     var text: String {
-        guard let rate = estimatedRate else { return "—" }
-        return "≈" + String(format: "%.1f", rate)
+        guard let rate = generationRate else { return "—" }
+        return (isEstimated ? "≈" : "") + String(format: "%.1f", rate)
     }
     var explanation: String {
-        var result: String
-        if estimatedRate != nil {
-            result = "统一比较口径：输出 Tokens 合计 ÷ 对应总耗时合计（含等待）。不含输入与缓存，不平均每条请求的速度。\n\(estimatedSamples.formatted()) 个样本 · \(estimatedDays.text)\n仅计输出不少于 200 Tokens、总耗时不少于 1 秒的明细。"
-            if nativeOverallSamples > 0 {
-                result += "\nAntigravity 使用含思考的输出 Tokens，以及原生首字等待 + 流式时长。"
-            }
-            if estimatedSamples > nativeOverallSamples {
-                result += "\n其他样本使用代理总耗时或会话日志估算时长，计时精度与原生记录不同。"
-            }
-            result += "\n≈ 标记含等待的整体速率。"
-        } else {
-            result = "缺少含等待的总耗时样本，无法按统一口径比较；主列显示 —。"
+        guard hasValue else {
+            return "缺少可独立计时的生成片段。仅有总耗时或用量时不推算速度。"
+        }
+        var lines = ["生成输出 ÷ 有效生成时长 · \(sampleCount.formatted()) 个样本"]
+        if codexSamples > 0 {
+            lines.append("Codex \(codexSamples.formatted()) 个样本 · \(measuredDays.text)。按独立回复片段计时，排除工具调用和首字等待，≈ 表示按日志估算。")
         }
         if let rate = nativeTextRate {
-            result += String(format: "\n补充：Antigravity 纯文本流式速度 %.1f tok/s（%lld 个样本，%@），不含思考 Tokens 和首字等待，不用于主列比较。", rate, nativeTextSamples, nativeDays.text)
+            lines.append(String(format: "Antigravity 纯文本流式速度 %.1f tok/s（%lld 个样本，%@）", rate, nativeTextSamples, nativeDays.text))
         }
-        if let rate = measuredRate {
-            result += String(format: "\n补充：路由生成速度 %.1f tok/s（%lld 个样本，%@），已扣除首字等待，不用于主列比较。", rate, samples, measuredDays.text)
+        if samples > codexSamples {
+            lines.append("代理生成样本 \(samples - codexSamples) 个，已扣除首字等待。")
         }
-        return result
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -143,8 +169,8 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
 
     func validate() throws {
         let value = self
-        let sourcePrefix = scope == "device" ? "cc-switch:" : "cursor-account:"
-        guard value.version == 1, ["device", "account"].contains(value.scope),
+        let sourcePrefix = scope == "native" ? "native:" : scope == "device" ? "cc-switch:" : "cursor-account:"
+        guard value.version == 1, ["device", "account", "native"].contains(value.scope),
               value.sourceID.hasPrefix(sourcePrefix), sourceID.count > sourcePrefix.count,
               value.sourceID.count <= 200, !value.label.isEmpty, value.label.count <= 120,
               value.records.count <= 150_000, historyDate(value.capturedAt) != nil,
@@ -164,6 +190,43 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
                     throw HistoryError.message("统计日期无效，未覆盖已有数据。")
                 }
             }
+            if let parts = r.projectParts {
+                var remaining = r.counters
+                var ids = Set<String>()
+                guard scope == "device", !parts.isEmpty, parts.count <= 10000, r.missingTokenRows == 0,
+                      r.counters.dropFirst().allSatisfy({ (0...1_000_000_000_000_000).contains($0) }),
+                      r.counters.dropFirst().reduce(0,+) == r.totalTokens else {
+                    throw HistoryError.message("项目用量与来源不符。")
+                }
+                for part in parts {
+                    let id = part.projectID ?? ""
+                    guard ids.insert(id).inserted, part.counts.count == 5,
+                          (part.projectID == nil && part.project == nil) ||
+                          (id.utf8.count == 24 && id.allSatisfy({ $0.isHexDigit }) && (1...120).contains(part.project?.count ?? 0)) else {
+                        throw HistoryError.message("历史项目明细无效。")
+                    }
+                    for i in remaining.indices {
+                        guard part.counts[i] >= 0, part.counts[i] <= remaining[i] else {
+                            throw HistoryError.message("历史项目明细超出原统计。")
+                        }
+                        remaining[i] -= part.counts[i]
+                    }
+                }
+                guard remaining.allSatisfy({ $0 == 0 }) else { throw HistoryError.message("历史项目明细不完整。") }
+            }
+            if let sessions = r.localSessions {
+                guard scope == "native", r.tool == "cursor", (1...1_000_000).contains(sessions),
+                      r.requests == 0, r.totalTokens == 0 else {
+                    throw HistoryError.message("本地会话计数无效。")
+                }
+            }
+            if r.projectID != nil || r.project != nil {
+                guard scope == "native", let name = r.project, !name.isEmpty, name.count <= 120,
+                      let id = r.projectID, id.utf8.count == 24,
+                      id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                    throw HistoryError.message("项目标识无效，已保留原统计。")
+                }
+            }
             guard r.model.count <= 300, r.tool.count <= 100,
                   [r.requests, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens,
                    r.totalTokens, r.missingTokenRows].allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
@@ -177,7 +240,8 @@ struct AIUsageHistorySnapshot: Codable, Sendable {
                           r.estimatedSpeedOutputTokens ?? 0, r.estimatedSpeedDurationMs ?? 0, r.estimatedSpeedSamples ?? 0]
             let native = r.speedTimingSource == "antigravity-native" && r.tool == "agy"
             guard timing.allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000_000 }),
-                  r.speedTimingSource == nil || native,
+                  r.speedTimingSource == nil || native || (r.tool == "codex" && r.speedTimingSource == "codex-native"),
+                  (r.reasoningTokens ?? 0) >= 0, (r.reasoningTokens ?? 0) <= r.outputTokens,
                   // One call can contribute to both elapsed and generation-only clocks.
                   max(timing[2], timing[5]) <= r.requests,
                   max(timing[0], timing[3]) <= r.outputTokens,

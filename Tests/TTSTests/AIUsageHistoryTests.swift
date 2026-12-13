@@ -84,8 +84,8 @@ struct AIUsageHistoryTests {
         let speed = AIUsageHistorySpeed([first,second,estimate])
         #expect(speed.measuredRate == 200)
         #expect(speed.estimatedRate == 5000)
-        #expect(speed.isEstimated)
-        #expect(speed.text == "≈5000.0")
+        #expect(!speed.isEstimated)
+        #expect(speed.text == "200.0")
         #expect(speed.samples == 2)
     }
 
@@ -96,9 +96,25 @@ struct AIUsageHistoryTests {
         second.estimatedSpeedDurationMs = 1000
         let speed = AIUsageHistorySpeed([first,second])
         #expect(abs((speed.estimatedRate ?? 0)-2000.0/11.0) < 0.00001)
-        #expect(speed.isEstimated)
-        #expect(speed.text.hasPrefix("≈"))
+        #expect(!speed.isEstimated)
+        #expect(speed.text == "—")
         #expect(AIUsageHistorySpeed([snapshot().records[0]]).text == "—")
+    }
+
+    @Test func codexGenerationIgnoresElapsedTimeAndUnmeasuredRows() throws {
+        var item = snapshot(tokens: 1200)
+        var row = item.records[0]
+        row.tool = "codex"; row.outputTokens = 600; row.reasoningTokens = 200
+        row.speedTimingSource = "codex-native"
+        row.speedOutputTokens = 400; row.speedGenerationMs = 4000; row.speedSamples = 1
+        row.estimatedSpeedOutputTokens = 600; row.estimatedSpeedDurationMs = 90000; row.estimatedSpeedSamples = 1
+        item.records = [row]
+        try item.validate()
+        let speed = AIUsageHistorySpeed([row, snapshot().records[0]])
+        #expect(speed.text == "≈100.0")
+        #expect(speed.sampleCount == 1)
+        item.records[0].reasoningTokens = 601
+        #expect(throws: HistoryError.self) { try item.validate() }
     }
 
     @Test func incompleteSpeedCountersAreRejected() throws {
@@ -123,22 +139,22 @@ struct AIUsageHistoryTests {
         #expect(native.nativeTextRate == 100)
         #expect(native.estimatedRate == 240)
         #expect(native.measuredRate == nil)
-        #expect(native.text == "≈240.0")
+        #expect(native.text == "100.0")
         #expect(native.explanation.contains("纯文本流式速度 100.0"))
         var proxy = snapshot(tokens: 400).records[0]
         proxy.outputTokens = 300; proxy.speedOutputTokens = 300; proxy.speedGenerationMs = 1000; proxy.speedSamples = 1
         let combined = AIUsageHistorySpeed([r,proxy])
         #expect(combined.measuredRate == 300)
         #expect(combined.nativeTextRate == 100)
-        #expect(combined.text == "≈240.0")
-        #expect(combined.explanation.contains("路由生成速度 300.0"))
+        #expect(combined.text == "166.7")
+        #expect(combined.explanation.contains("代理生成样本 1"))
 
         r.estimatedSpeedOutputTokens = nil
         r.estimatedSpeedDurationMs = nil
         r.estimatedSpeedSamples = nil
         let generationOnly = AIUsageHistorySpeed([r,proxy])
-        #expect(generationOnly.text == "—")
-        #expect(!generationOnly.hasValue)
+        #expect(generationOnly.text == "166.7")
+        #expect(generationOnly.hasValue)
         #expect(generationOnly.explanation.contains("纯文本流式速度 100.0"))
     }
 
