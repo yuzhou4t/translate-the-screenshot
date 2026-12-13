@@ -46,6 +46,9 @@ final class AIUsageHistoryStore: ObservableObject {
             hasLoaded = true
             if force { message = nil }
             await apply(next)
+            if !force, next.canSync, next.needsDailySync, !isImporting {
+                await performImport { try await archive.sync(force: false) }
+            }
         } catch is CancellationError {
             return
         } catch { message = error.localizedDescription }

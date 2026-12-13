@@ -11,7 +11,7 @@ import platform
 import re
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 
 MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
@@ -32,7 +32,7 @@ def snapshot_time(value):
 
 def validate_snapshot(value):
     """Keep scheduled imports within the same format and bounds as the macOS reader."""
-    prefixes = {'account': 'cursor-account:', 'device': 'cc-switch:'}
+    prefixes = {'account': 'cursor-account:', 'device': 'cc-switch:', 'native': 'native:'}
     source = value['sourceID']
     scope = value['scope']
     records = value['records']
@@ -48,7 +48,36 @@ def validate_snapshot(value):
     keys = set()
     totals = dict.fromkeys(REQUIRED_COUNTERS + TIMING_COUNTERS, 0)
     for row in records:
-        day, tool, model = key = row['day'], row['tool'], row['model']
+        day, tool, model = row['day'], row['tool'], row['model']
+        key = day, tool, model, row.get('projectID')
+        if 'projectParts' in row:
+            parts = row['projectParts']
+            if (scope != 'device' or not isinstance(parts, list) or not 1 <= len(parts) <= 10000
+                    or row['missingTokenRows'] != 0):
+                raise ValueError('Invalid project split')
+            ids = set()
+            remaining = [row[k] for k in REQUIRED_COUNTERS[:5]]
+            if sum(remaining[1:]) != row['totalTokens']:
+                raise ValueError('Invalid project total')
+            for part in parts:
+                pid, name, counts = part.get('projectID'), part.get('project'), part['counts']
+                if (pid in ids or len(counts) != 5 or any(type(n) is not int or n < 0 for n in counts)
+                        or not ((pid is None and name is None) or (isinstance(name,str) and 0 < len(name) <= 120
+                                and re.fullmatch('[0-9a-f]{24}', pid or '')))):
+                    raise ValueError('Invalid project breakdown')
+                ids.add(pid)
+                remaining = [a-b for a,b in zip(remaining,counts)]
+            if any(remaining):
+                raise ValueError('Unbalanced project breakdown')
+        if 'localSessions' in row and (scope != 'native' or tool != 'cursor'
+                or type(row['localSessions']) is not int or not 0 < row['localSessions'] <= 1000000
+                or row['requests'] or row['totalTokens']):
+            raise ValueError('Invalid activity')
+        if row.get('projectID') is not None or row.get('project') is not None:
+            if (scope != 'native' or not isinstance(row.get('project'), str)
+                    or not 0 < len(row['project']) <= 120
+                    or not re.fullmatch('[0-9a-f]{24}', row.get('projectID') or '')):
+                raise ValueError('Invalid project')
         if (dt.date.fromisoformat(day).isoformat() != day or key in keys
                 or not isinstance(tool, str) or len(tool) > 100
                 or not isinstance(model, str) or len(model) > 300):
@@ -66,8 +95,10 @@ def validate_snapshot(value):
                 or (missing is not None and (type(missing) is not int or not 0 <= missing <= row['requests']))
                 or (cost is not None and (type(cost) not in (int, float) or not 0 <= cost <= 10**12))):
             raise ValueError('Invalid cost or coverage')
+        if type(row.get('reasoningTokens',0)) is not int or not 0 <= row.get('reasoningTokens',0) <= row['outputTokens']:
+            raise ValueError('Invalid reasoning counter')
         timing_source = row.get('speedTimingSource')
-        if timing_source is not None and (timing_source != 'antigravity-native' or tool != 'agy'):
+        if timing_source is not None and ((timing_source,tool) not in {('antigravity-native','agy'),('codex-native','codex')}):
             raise ValueError('Invalid timing source')
         for clock in (TIMING_COUNTERS[:3], TIMING_COUNTERS[3:]):
             output, duration, samples = (row.get(k) or 0 for k in clock)
@@ -117,11 +148,18 @@ def merge_snapshot(old, new):
     days = [r['day'] for r in new['records']]
     first, last = min(days), max(days)
     kept = [r for r in old['records'] if r['day'] < first or r['day'] > last]
-    if new.get('timingWarning'):
-        previous = {(r['day'],r['tool'],r['model']):r for r in old['records']}
+    if new.get('timingWarning') or new.get('scope') == 'device':
+        previous = {(r['day'],r['tool'],r['model'],r.get('projectID')):r for r in old['records']}
         for r in new['records']:
-            prior = previous.get((r['day'],r['tool'],r['model']),{})
-            if prior.get('speedTimingSource') != 'antigravity-native':
+            prior = previous.get((r['day'],r['tool'],r['model'],r.get('projectID')),{})
+            if ('projectParts' in prior and 'projectParts' not in r
+                    and all(prior[k] == r[k] for k in REQUIRED_COUNTERS)):
+                r['projectParts'] = prior['projectParts']
+            if (prior.get('speedTimingSource') == 'codex-native' and not r.get('speedSamples')
+                    and all(prior[k] == r[k] for k in REQUIRED_COUNTERS)):
+                for field in ('speedTimingSource','speedSamples','speedGenerationMs','speedOutputTokens'):
+                    r[field] = prior[field]
+            if prior.get('speedTimingSource') != 'antigravity-native' or r.get('speedTimingSource') is not None:
                 continue
             if max(prior.get('speedSamples') or 0,prior.get('estimatedSpeedSamples') or 0)>r['requests']:
                 continue
@@ -155,7 +193,7 @@ def is_due(path, now=None):
         return True
 
 
-def export_cc(db_path, sql_path, device_id, label):
+def export_cc(db_path, sql_path, device_id, label, *, timing=True):
     # A single read transaction sees either the pre-rollup or post-rollup state, never both.
     with closing(sqlite3.connect(Path(db_path).resolve().as_uri()+'?mode=ro', uri=True, timeout=8)) as c:
         c.row_factory = sqlite3.Row
@@ -167,7 +205,7 @@ def export_cc(db_path, sql_path, device_id, label):
                 raise ValueError('Too many history buckets')
             rows.append(dict(row))
         result = snapshot('cc-switch:'+device_id, label, 'device', rows)
-        if any(r['tool']=='agy' for r in rows):
+        if timing and any(r['tool']=='agy' for r in rows):
             try:
                 from antigravity_speed import enrich
                 known={r[0] for r in c.execute("SELECT request_id FROM session_usage_dedup WHERE data_source='agy_session'")}
@@ -179,7 +217,9 @@ def export_cc(db_path, sql_path, device_id, label):
 
 def cursor_csv(path, account_id):
     buckets = {}
-    with Path(path).open(encoding='utf-8-sig', newline='') as f:
+    # The segmented dashboard export is combined in memory.
+    source = nullcontext(path) if hasattr(path, 'read') else Path(path).open(encoding='utf-8-sig', newline='')
+    with source as f:
         reader = csv.DictReader(f)
         required = {'Date', 'Model', 'Input (w/ Cache Write)', 'Input (w/o Cache Write)',
                     'Cache Read', 'Output Tokens', 'Total Tokens'}

@@ -77,7 +77,7 @@ struct AIUsageHistoryView: View {
             Image(systemName: "chart.bar.xaxis").font(.system(size: 17))
             Text("用量统计").font(.system(size: 17, weight: .semibold))
             Image(systemName: "questionmark.circle").font(.system(size: 11)).foregroundStyle(.tertiary)
-                .help("汇总 CC Switch 与 Cursor 的已导入记录。Tokens 含缓存，成本是已知用量成本的参考值。")
+                .help("汇总本地会话、CC Switch 与 Cursor 账号记录。Tokens 含缓存，成本是已知用量成本的参考值。")
             Spacer()
             if store.isImporting || store.isLoading { ProgressView().controlSize(.small) }
             if let updated = store.contents.updated {
@@ -201,29 +201,57 @@ struct AIUsageHistoryView: View {
         .help(id == "cost" ? "CC Switch 按模型价格估算。Cursor 的 Included 未提供美元金额，不按 0 元处理。此金额不是订阅实际付款。" : id == "tokens" ? summary.tokens.formatted() + " tokens（含缓存）" : title)
     }
 
+    private var tokenHeader: String {
+        if detailTab == .months { return "Tokens" }
+        if detailTab != .models { return "Tokens ↓" }
+        switch store.filter.sorting {
+        case .most: return "Tokens ↓"
+        case .least: return "Tokens ↑"
+        default: return "Tokens"
+        }
+    }
+
     private var details: some View {
         VStack(spacing: 0) {
             HStack(spacing: 20) {
                 ForEach(HistoryFilter.Tab.allCases, id: \.self) { tab in detailTabButton(tab) }
                 Spacer()
+                if detailTab == .models {
+                    Picker("分组", selection: $store.filter.grouping) {
+                        ForEach(HistoryFilter.Group.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().frame(width: 106).accessibilityLabel("模型分组")
+                    Picker("排序", selection: $store.filter.sorting) {
+                        ForEach(HistoryFilter.Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().frame(width: 140).accessibilityLabel("模型排序")
+                }
                 if let selectedDay = store.filter.day { Text(selectedDay).font(.system(size: 11)).foregroundStyle(HistoryStyle.teal) }
             }.padding(.horizontal, 16).frame(height: 43)
             HStack(spacing: 12) {
                 Text(detailTab.rawValue).frame(maxWidth: .infinity, alignment: .leading)
-                tableCell("请求数", width: 78)
+                tableCell(detailTab == .models && store.filter.sorting == .requests ? "请求数 ↓" : "请求数", width: 78)
                 tableCell("新增输入", width: 76)
                 tableCell("输出", width: 70)
                 tableCell("缓存命中", width: 86)
-                tableCell(detailTab == .months ? "Tokens" : "Tokens ↓", width: 90)
-                tableCell("速度（tok/s）", width: 96)
-                    .help("统一口径：输出 Tokens 合计 ÷ 对应总耗时合计（含等待），以 ≈ 显示。缺少总耗时则显示 —；悬停可查看计时来源、样本范围及纯生成速度。")
+                tableCell(tokenHeader, width: 90)
+                tableCell(detailTab == .models && store.filter.sorting == .speed ? "生成 tok/s ↓" : "生成 tok/s", width: 96)
+                    .help("只统计可单独计时的生成片段，排除工具和首字等待。悬停查看样本数与来源。")
                 tableCell("成本", width: 90)
             }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 32).background(HistoryStyle.muted)
+            if detailTab == .projects {
+                Text("按工作目录归组。无目录的账号或历史记录归入「未归属项目」。旧版 Cursor 只列会话数，不估算 Tokens。")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 7)
+            }
             if detailRows.isEmpty {
                 Text(store.isLoading ? "正在读取本机统计…" : (store.snapshots.isEmpty ? "还没有统计记录。请从右上角菜单导入 Mac 用量或统计文件。" : "没有符合筛选条件的记录")).font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(32)
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(detailRows) { row in
+                    ForEach(Array(detailRows.enumerated()), id: \.element.id) { index, row in
+                        if !row.section.isEmpty && (index == 0 || detailRows[index-1].section != row.section) {
+                            Text(row.section).font(.system(size: 11, weight: .semibold)).foregroundStyle(HistoryStyle.teal)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+                                .frame(height: 28).background(HistoryStyle.faint)
+                        }
                         detailRow(row)
                     }
                 }
@@ -241,14 +269,17 @@ struct AIUsageHistoryView: View {
                 if let tool = row.tool { HistoryToolIcon(tool: tool).frame(width: 17, height: 17) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.name).lineLimit(1).help(row.name)
-                    if !row.subtitle.isEmpty { Text(row.subtitle).font(.system(size: 9)).foregroundStyle(.secondary) }
+                    if !row.subtitle.isEmpty { Text(row.subtitle).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).help(row.subtitle) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            tableCell(row.summary.requests.formatted(), width: 78)
-            tableCell(Self.format(row.summary.input), width: 76)
-            tableCell(Self.format(row.summary.output), width: 70)
-            tableCell(Self.format(row.summary.cache), width: 86)
-            tableCell(Self.format(row.summary.tokens), width: 90)
+            let activityOnly = row.summary.localSessions > 0 && row.summary.requests == 0
+            tableCell(activityOnly ? "—" : row.summary.requests.formatted(), width: 78)
+            tableCell(activityOnly ? "—" : Self.format(row.summary.input), width: 76)
+            tableCell(activityOnly ? "—" : Self.format(row.summary.output), width: 70)
+                .help("输出 " + row.summary.output.formatted() + " · 已知推理 Tokens " + (row.summary.reasoning?.formatted() ?? "未上报"))
+            tableCell(activityOnly ? "—" : Self.format(row.summary.cache), width: 86)
+                .help("缓存读取 " + row.summary.cache.formatted() + " · 缓存写入 " + row.summary.writes.formatted())
+            tableCell(activityOnly ? "—" : Self.format(row.summary.tokens), width: 90)
             tableCell(row.summary.speed.text, width: 96)
                 .help(row.summary.speed.explanation)
             tableCell(Self.costText(row.summary), width: 90)
@@ -295,9 +326,9 @@ struct AIUsageHistoryView: View {
             }
             if let message = store.message { Text(message).font(.system(size: 10)).foregroundStyle(.secondary) }
             DisclosureGroup("统计口径", isExpanded: $showNotes) {
-                Text("Tokens 含缓存命中与缓存写入，不等于独立文字量。CC Switch 的成本来自模型价格估算，未配置价格的模型可能未计价；Cursor 的 Included 表示套餐内调用，未提供美元金额，成本列以 — 显示。这里的成本不是订阅实付。Cursor / Grok Bot 是账号记录，可包含云端及其他设备；Mac / Windows 是 CC Switch 的本机记录，复制过的会话可能重叠。")
+                Text("Tokens 含缓存命中与缓存写入，不等于独立文字量。CC Switch 的成本来自模型价格估算，未配置价格的模型可能未计价；Cursor 的 Included 表示套餐内调用，未提供美元金额，成本列以 — 显示。这里的成本不是订阅实付。全部来源按设备、工具和日期在原生会话与 CC Switch 中取用量较高的一份。同日同系列 Grok 账号与本机取较大值，相差 1% 以内优先本机。单选来源显示原始数据。跨设备复制或部分重叠时仍可能有偏差。")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                Text("速度主列统一为输出 Tokens 合计 ÷ 对应总耗时合计（含等待），不含输入与缓存，标记 ≈。Antigravity 的输出含思考，耗时用原生首字等待加流式时长；Codex 等会话使用日志估算的总耗时，计时精度仍有差异。纯文本流式和扣除首字等待的生成速度仅在悬停说明中补充。缺少总耗时不以其他口径替代；按工具入口分组，无法识别具体任务或子 Agent。")
+                Text("生成速度只计算可拆分的输出时段。Codex 采用独立回复片段，旧档仅采用单次无工具、无推理且有首字时钟的回复。Antigravity 采用原生文本流式时长，代理采用扣除首字等待后的生成时长。缺少计时显示 —。悬停输出和缓存列可查看已知推理量和缓存写入。")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.font(.system(size: 10)).foregroundStyle(.secondary)
         }
@@ -527,7 +558,7 @@ private struct HistoryDayTooltip: View {
             VStack(spacing: 6) {
                 row("请求数", summary.requests.formatted())
                 if summary.speed.hasValue {
-                    row("输出速度（tok/s）", summary.speed.text)
+                    row("生成速度（tok/s）", summary.speed.text)
                 }
                 row(summary.missingPrices > 0 ? "参考成本 · 已知部分" : "参考成本", cost)
                 row("新增输入 / 输出", AIUsageHistoryView.format(summary.input) + " / " + AIUsageHistoryView.format(summary.output))

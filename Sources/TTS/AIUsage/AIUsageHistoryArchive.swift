@@ -9,6 +9,7 @@ actor AIUsageHistoryArchive {
         var schedule = "尚未配置自动导入"
         var warnings: [String] = []
         var canSync = false
+        var needsDailySync = false
         let revision = UUID()
     }
 
@@ -66,10 +67,12 @@ actor AIUsageHistoryArchive {
         if let config = try? configuration(statusURL), config["enabled"] as? Bool == true {
             result.schedule = (config["schedule"] as? String ?? "每月 15 日") + " · 错过后补跑"
             let sources = config["sources"] as? [String: [String: Any]] ?? [:]
+            result.needsDailySync = sources["Native"]?["attemptDate"] as? String != HistoryCalendar.dayKey(.now)
             result.warnings = sources.values.compactMap {
                 $0["status"] as? String == "error" ? $0["message"] as? String : nil
             }
         }
+        if result.canSync && listing[statusURL] == nil { result.needsDailySync = true }
         if urls.count > 32 { result.warnings.append("统计文件超过 32 个，仅显示按文件名排序的前 32 个。") }
         var newest: [String: (snapshot: AIUsageHistorySnapshot, date: Date, file: URL)] = [:]
         var sources: [String: String] = [:]
@@ -183,12 +186,12 @@ actor AIUsageHistoryArchive {
         return try save(value)
     }
 
-    func sync() async throws -> (Contents, String) {
+    func sync(force: Bool = true) async throws -> (Contents, String) {
         guard let python = try configuration(configURL)["python"] as? String else {
             throw HistoryError.message("请先配置自动导入。")
         }
         let script = configURL.deletingLastPathComponent().appendingPathComponent("usage_history_sync.py")
-        let status = try await run(python, [script.path, "--config", configURL.path, "--force"])
+        let status = try await run(python, [script.path, "--config", configURL.path] + (force ? ["--force"] : []))
         let message = switch status {
         case 0: "同步完成。"
         case 2: "已有同步任务在运行，请稍后刷新。"
@@ -215,6 +218,20 @@ private extension AIUsageHistorySnapshot {
         guard let first = records.lazy.map(\.day).min(), let last = records.lazy.map(\.day).max() else {
             records = old.records
             return
+        }
+        if scope == "device" {
+            let prior = Dictionary(uniqueKeysWithValues: old.records.filter { $0.projectParts != nil || $0.speedTimingSource == "codex-native" }.map { ($0.bucket, $0) })
+            for i in records.indices {
+                guard let match = prior[records[i].bucket],
+                      match.counters == records[i].counters, match.totalTokens == records[i].totalTokens else { continue }
+                if records[i].projectParts == nil { records[i].projectParts = match.projectParts }
+                if match.speedTimingSource == "codex-native", (records[i].speedSamples ?? 0) == 0 {
+                    records[i].speedOutputTokens = match.speedOutputTokens
+                    records[i].speedGenerationMs = match.speedGenerationMs
+                    records[i].speedSamples = match.speedSamples
+                    records[i].speedTimingSource = match.speedTimingSource
+                }
+            }
         }
         if timingWarning != nil {
             let prior = Dictionary(uniqueKeysWithValues: old.records.lazy.filter {

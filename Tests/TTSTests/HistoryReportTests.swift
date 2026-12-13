@@ -62,6 +62,81 @@ struct HistoryReportTests {
         #expect(months.rows.map(\.id) == ["2026-11", "2026-10"])
     }
 
+    @Test func localAndAccountCoveragePrecedesProjectAndToolFilters() throws {
+        let calendar = HistoryCalendar()
+        var cc = example(1)
+        cc.records = [cc.records[0]]
+        var native = cc
+        native.scope = "native"
+        native.sourceID = "native:example"
+        native.records[0].project = "例子"
+        native.records[0].projectID = String(repeating: "a", count: 24)
+        var other = native.records[0]
+        other.projectID = String(repeating: "b", count: 24)
+        native.records.append(other)
+        try native.validate()
+        let filter = HistoryFilter(tab: .projects)
+        let all = try HistoryReport.build([cc, native], filter: filter, calendar: calendar)
+        #expect(all.summary.tokens == 600)
+        #expect(all.rows.count == 2)
+        #expect(all.rows.allSatisfy { !$0.subtitle.isEmpty })
+        var cloud = cc
+        cloud.scope = "account"
+        cloud.sourceID = "cursor-account:test"
+        cloud.records[0].tool = "cursor"
+        cloud.records[0].model = "grok-4.7-high"
+        cloud.records[0].totalTokens = 601
+        for i in native.records.indices {
+            native.records[i].tool = "grokbuild"
+            native.records[i].model = "grok-4.7"
+        }
+        let near = try HistoryReport.build([cloud, native], filter: filter, calendar: calendar)
+        #expect(near.summary.tokens == 600)
+        #expect(near.rows.count == 2)
+        cloud.records[0].totalTokens = 800
+        let partial = try HistoryReport.build([native, cloud], filter: filter, calendar: calendar)
+        #expect(partial.summary.tokens == 800)
+        #expect(partial.rows.first?.name == "未归属项目")
+        let raw = try HistoryReport.build([native, cloud], filter: HistoryFilter(source: native.sourceID), calendar: calendar)
+        #expect(raw.summary.tokens == 600)
+    }
+
+    @Test func modelGroupingAndHistoricalAttribution() throws {
+        var data = example(1)
+        var row = data.records[0]
+        row.model = "gpt-test"
+        row.projectParts = [.init(projectID: String(repeating: "a", count: 24), project: "Example",
+                                  counts: [2, 70, 150, 0, 0]),
+                            .init(counts: [1, 30, 50, 0, 0])]
+        var another = row
+        another.tool = "cursor"
+        another.projectParts = nil
+        another.totalTokens = 900
+        var third = another
+        third.model = "claude-test"
+        third.totalTokens = 100
+        data.records = [row, another, third]
+        try data.validate()
+        var filter = HistoryFilter(tab: .projects)
+        let projects = try HistoryReport.build([data], filter: filter, calendar: HistoryCalendar())
+        #expect(projects.rows.last?.summary.tokens == 220)
+        #expect(projects.rows.reduce(0) { $0 + $1.summary.tokens } == 1300)
+        filter.tab = .models
+        for grouping in HistoryFilter.Group.allCases {
+            filter.grouping = grouping
+            for sort in HistoryFilter.Sort.allCases {
+                filter.sorting = sort
+                let model = try HistoryReport.build([data], filter: filter, calendar: HistoryCalendar())
+                #expect(model.rows.count == (grouping == .agent ? 3 : 2))
+                #expect(model.rows.reduce(0) { $0 + $1.summary.tokens } == 1300)
+                if grouping == .none && sort == .least { #expect(model.rows.first?.summary.tokens == 100) }
+                if grouping == .vendor { #expect(model.rows.map(\.section) == ["Anthropic", "OpenAI"]) }
+            }
+        }
+        data.records[0].projectParts?[0].counts[0] = 4
+        #expect(throws: HistoryError.self) { try data.validate() }
+    }
+
     @Test func gridMatchesDateBoundariesAtAllWindowSizes() throws {
         let calendar = HistoryCalendar(now: try #require(historyDate("2026-11-04T04:00:00Z")))
         #expect(calendar.days.count == 371)
@@ -213,7 +288,14 @@ struct HistoryReportTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = AIUsageHistoryStore(directory: dir)
-        let snapshot = example(365)
+        var snapshot = example(365)
+        snapshot.scope = "native"
+        snapshot.sourceID = "native:example"
+        for i in snapshot.records.indices {
+            snapshot.records[i].project = ["工作坊", "截图翻译", "较长的示例项目目录名称"][i % 3]
+            snapshot.records[i].projectID = String(repeating: String(i % 3), count: 24)
+        }
+        store.filter.tab = .projects
         try await store.save(snapshot)
         for (width, height, mode, name) in [(1060, 790, ColorScheme.light, "history"),
                                              (880, 605, .dark, "history-dark"), (880, 605, .light, "empty")] {

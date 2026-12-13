@@ -1,4 +1,4 @@
-"""Install this user's deterministic monthly importer as a macOS LaunchAgent."""
+"""Install this user's deterministic daily importer as a macOS LaunchAgent."""
 import argparse
 import json
 from pathlib import Path
@@ -24,7 +24,7 @@ def main():
     support = Path.home()/'Library/Application Support/TTS'
     dest = support/'UsageSync'
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ['usage_history.py', 'usage_history_sync.py', 'usage_history_cursor.mjs', 'antigravity_speed.py']:
+    for name in ['usage_history.py', 'usage_history_sync.py', 'usage_history_cursor.mjs', 'cursor_history.py', 'native_usage.py', 'codex_timing.py', 'antigravity_speed.py']:
         shutil.copy2(root/'scripts'/name, dest/name)
     shutil.copy2(root/'App/Resources/cc-switch-usage.sql', dest/'cc-switch-usage.sql')
     config_path = dest/'config.json'
@@ -41,7 +41,7 @@ def main():
     config_path.chmod(0o600)
     label = 'com.yuzhou4tc.tts.usage-history'
     agent = Path.home()/'Library/LaunchAgents'/(label+'.plist')
-    # Daily trigger is cheap: the collector only reads/imports on or after a due 15th.
+    # Local counters are daily. Only the account export uses the 15th.
     # RunAtLoad covers a login after the scheduled day; failures retry at most once a day.
     definition = dict(Label=label, ProgramArguments=[sys.executable,str(dest/'usage_history_sync.py'),
         '--config',str(config_path)], RunAtLoad=True,
