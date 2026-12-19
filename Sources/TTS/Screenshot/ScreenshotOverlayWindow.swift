@@ -470,6 +470,8 @@ final class ScreenshotOverlayView: NSView {
 @MainActor
 final class ScreenshotAnnotationWindow: NSPanel {
     var onCopiedImage: ((CGImage, CGSize, CGRect) -> Void)?
+    var onCollectedImage: ((CGImage, CGSize, CGRect) -> Void)?
+    var isCollecting = false
     var onCopyFailed: (() -> Void)?
     var onCancelled: (() -> Void)?
 
@@ -545,6 +547,7 @@ final class ScreenshotAnnotationWindow: NSPanel {
         toolbarPanel.onCancel = { [weak self] in
             self?.onCancelled?()
         }
+        toolbarPanel.onCollect = { [weak self] in self?.copyResult(collect: true) }
         toolbarPanel.onCopy = { [weak self] in
             self?.copyResult()
         }
@@ -562,6 +565,11 @@ final class ScreenshotAnnotationWindow: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if isCollecting { return }
+        if event.type == .keyDown, event.modifierFlags.contains(.command), [36,76].contains(event.keyCode) {
+            copyResult(collect: true)
+            return
+        }
         if event.type == .keyDown, event.keyCode == 53 {
             onCancelled?()
             return
@@ -590,12 +598,14 @@ final class ScreenshotAnnotationWindow: NSPanel {
         editorView.previewImage === image
     }
 
-    private func copyResult() {
+    private func copyResult(collect: Bool = false) {
+        guard !isCollecting else { return }
         guard let image = editorView.renderedImage() else {
             onCopyFailed?()
             return
         }
-        onCopiedImage?(image, editorView.logicalSize, frame)
+        let handler = collect ? onCollectedImage : onCopiedImage
+        handler?(image, editorView.logicalSize, frame)
     }
 
     private func moveSelection(by delta: CGPoint) {
@@ -778,7 +788,7 @@ private final class ScreenshotAnnotationShieldView: NSView {
 
 @MainActor
 private final class ScreenshotAnnotationToolbarPanel: NSPanel {
-    static let preferredSize = NSSize(width: 634, height: 60)
+    static let preferredSize = NSSize(width: 716, height: 60)
     private static let toolButtonWidth: CGFloat = 72
     private static let buttonHeight: CGFloat = 36
 
@@ -786,6 +796,7 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
     var onUndo: (() -> Void)?
     var onCancel: (() -> Void)?
     var onCopy: (() -> Void)?
+    var onCollect: (() -> Void)?
 
     private var toolButtons: [ScreenshotAnnotationTool: ScreenshotAnnotationToolButton] = [:]
     private let undoButton = ScreenshotToolbarButton(
@@ -870,6 +881,16 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
         )
         cancel.toolTip = "取消截图（Esc）"
 
+        let collect = ScreenshotToolbarButton(
+            title: "收集",
+            kind: .secondary,
+            target: self,
+            action: #selector(collectPressed)
+        )
+        configureActionButton(collect, symbolName: "square.and.arrow.down", width: 74, isPrimary: false)
+        collect.toolTip = "收进 ai recording 随手记（⌘Return）"
+        collect.setAccessibilityLabel("收集")
+
         let copy = ScreenshotToolbarButton(
             title: "复制",
             kind: .primary,
@@ -891,6 +912,7 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
             undoButton,
             makeSeparator(),
             cancel,
+            collect,
             copy
         ])
         stack.orientation = .horizontal
@@ -1049,6 +1071,8 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
     @objc private func cancelPressed() {
         onCancel?()
     }
+
+    @objc private func collectPressed() { onCollect?() }
 
     @objc private func copyPressed() {
         onCopy?()

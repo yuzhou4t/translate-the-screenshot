@@ -47,6 +47,8 @@ final class ScreenshotCaptureController {
     private var overlayWindows: [ScreenshotOverlayWindow] = []
     private var annotationWindow: ScreenshotAnnotationWindow?
     private var clipboardEncodingTask: Task<Void, Never>?
+    private var noteSession: UUID?
+    private var appendToNote = false
     private var isCapturing = false
     private var didHideSystemCursor = false
     private var activeMode: ScreenshotCaptureMode = .translate
@@ -129,11 +131,17 @@ final class ScreenshotCaptureController {
         Task { [weak self] in
             guard let self else { return }
             do {
+                if mode == .clipboard {
+                    let id = UUID()
+                    self.noteSession = id
+                    self.appendToNote = await NoteCaptureClient.send(id, operation: CaptureWire.start) == 2
+                }
                 let frozenScreens = try await self.captureScreenSnapshots(for: screens)
                 guard self.isCapturing, self.activeMode == mode else { return }
                 self.presentCaptureOverlays(frozenScreens)
             } catch {
                 guard self.isCapturing else { return }
+                self.endNoteSession()
                 self.isCapturing = false
                 let feedbackPanel = mode == .clipboard ? self.clipboardToastPanel : self.toastPanel
                 feedbackPanel.show("无法冻结屏幕画面，请重试")
@@ -276,7 +284,7 @@ final class ScreenshotCaptureController {
                 screenFrame: screenFrame,
                 selectionRect: selectionRect
             )
-            closeOverlays()
+            closeOverlays(continuing: mode == .clipboard)
             if mode == .clipboard {
                 presentAnnotationEditor(
                     image: image,
@@ -315,7 +323,15 @@ final class ScreenshotCaptureController {
         print("screenshot cancelled")
     }
 
-    private func closeOverlays() {
+    private func endNoteSession() {
+        guard let id = noteSession else { return }
+        noteSession = nil
+        appendToNote = false
+        Task { _ = await NoteCaptureClient.send(id, operation: CaptureWire.finish) }
+    }
+
+    private func closeOverlays(continuing: Bool = false) {
+        if !continuing { endNoteSession() }
         overlayWindows.forEach { $0.orderOut(nil) }
         overlayWindows.removeAll()
         showSystemCursorIfNeeded()
@@ -562,7 +578,7 @@ final class ScreenshotCaptureController {
             }
             let filter = SCContentFilter(
                 display: display,
-                excludingApplications: [],
+                excludingApplications: activeMode == .clipboard ? content.applications.filter { $0.bundleIdentifier == NoteCaptureClient.appID } : [],
                 exceptingWindows: []
             )
             let configuration = SCStreamConfiguration()
@@ -804,10 +820,36 @@ final class ScreenshotCaptureController {
                 self.clipboardToastPanel.show("截图已复制", near: anchorPoint)
             }
         }
+        window.onCollectedImage = { [weak self, weak window] image, size, rect in
+            guard let self, let window, let id = self.noteSession,
+                  self.clipboardEncodingTask == nil, !window.isCollecting else { return }
+            window.isCollecting = true
+            let append = self.appendToNote
+            let point = NSPoint(x: rect.maxX, y: rect.maxY)
+            self.clipboardEncodingTask = Task {
+                let png = await Task.detached(priority: .userInitiated) {
+                    Self.pngData(for: image, logicalSize: size)
+                }.value
+                var success = false
+                if let png, !Task.isCancelled, window.stillDisplays(image) {
+                    success = await NoteCaptureClient.save(png, id: id, append: append)
+                }
+                guard self.noteSession == id else { return }
+                self.clipboardEncodingTask = nil
+                window.isCollecting = false
+                guard success else {
+                    self.clipboardToastPanel.show("收集失败，请检查 ai recording 后重试", near: point)
+                    return
+                }
+                self.closeAnnotationEditor()
+                self.clipboardToastPanel.show(append ? "已追加到随手记" : "已收进随手记", near: point)
+            }
+        }
         window.onCopyFailed = { [weak self] in
             self?.clipboardToastPanel.show("生成标注截图失败，请重试", near: initialAnchorPoint)
         }
         window.onCancelled = { [weak self] in
+            guard self?.annotationWindow?.isCollecting != true else { return }
             self?.closeAnnotationEditor()
             self?.clipboardToastPanel.show("已取消截图", near: initialAnchorPoint)
         }
@@ -817,6 +859,7 @@ final class ScreenshotCaptureController {
     }
 
     private func closeAnnotationEditor() {
+        endNoteSession()
         clipboardEncodingTask?.cancel()
         clipboardEncodingTask = nil
         annotationWindow?.dismissEditor()
