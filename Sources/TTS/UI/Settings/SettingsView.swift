@@ -581,7 +581,7 @@ struct SettingsView: View {
     private var shortcutSettings: some View {
         SettingsPage(
             title: "快捷键",
-            subtitle: "每条流程保持独立，按你的使用习惯自由调整",
+            subtitle: "点击「修改」或「设置」后按下组合键，立即生效。按 Esc 取消。",
             systemImage: "keyboard"
         ) {
             SettingsSectionCard(title: "全局快捷键", systemImage: "command") {

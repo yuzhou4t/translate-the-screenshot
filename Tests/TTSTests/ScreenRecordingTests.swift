@@ -15,7 +15,7 @@ struct ScreenRecordingTests {
 
         #expect(shortcut == .init(.z, modifiers: [.control, .shift]))
         #expect(KeyboardShortcuts.Key.fromEventKeyCode(6) == .z)
-        #expect(KeyboardShortcuts.Key.fromEventKeyCode(7) == nil)
+        #expect(shortcut.keyLabels == ["⌃ Control", "⇧ Shift", "Z"])
     }
 
     @Test("State gates only valid recording controls")

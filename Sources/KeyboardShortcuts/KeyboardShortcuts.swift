@@ -29,16 +29,22 @@ public enum KeyboardShortcuts {
         public static let w = Key(keyCode: 13, display: "W")
         public static let z = Key(keyCode: 6, display: "Z")
 
+        // Carbon registers physical key codes. Keep their labels independent of
+        // the active input method and of characters produced by Option/Shift.
+        private static let keyLabels: [UInt16: String] = [
+            0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V",
+            11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T",
+            18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9",
+            26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[",
+            34: "I", 35: "P", 36: "Return", 37: "L", 38: "J", 39: "'", 40: "K", 41: ";",
+            42: "\\", 43: ",", 44: "/", 45: "N", 46: "M", 47: ".", 48: "Tab", 49: "空格",
+            50: "`", 51: "Delete", 96: "F5", 97: "F6", 98: "F7", 99: "F3", 100: "F8",
+            101: "F9", 103: "F11", 109: "F10", 111: "F12", 118: "F4", 120: "F2",
+            122: "F1", 123: "←", 124: "→", 125: "↓", 126: "↑",
+        ]
+
         static func fromEventKeyCode(_ keyCode: UInt16) -> Key? {
-            switch keyCode {
-            case 0: .a
-            case 1: .s
-            case 2: .d
-            case 8: .c
-            case 13: .w
-            case 6: .z
-            default: nil
-            }
+            keyLabels[keyCode].map { Key(keyCode: keyCode, display: $0) }
         }
     }
 
@@ -55,8 +61,13 @@ public enum KeyboardShortcuts {
             NSEvent.ModifierFlags(rawValue: modifierRawValue)
         }
 
-        var displayValue: String {
-            "\(modifierFlags.shortcutDisplay)\(key.display)"
+        var keyLabels: [String] {
+            var labels = [String]()
+            if modifierFlags.contains(.control) { labels.append("⌃ Control") }
+            if modifierFlags.contains(.option) { labels.append("⌥ Option") }
+            if modifierFlags.contains(.shift) { labels.append("⇧ Shift") }
+            if modifierFlags.contains(.command) { labels.append("⌘ Command") }
+            return labels + [key.display]
         }
 
         var carbonModifiers: UInt32 {
@@ -112,95 +123,82 @@ extension KeyboardShortcuts {
     public struct Recorder: View {
         private let title: String
         private let name: Name
-        @State private var shortcut: Shortcut?
-        @State private var registrationError: RegistrationError?
-        @State private var isRecording = false
-        @State private var monitor: Any?
+        @ObservedObject private var center = HotKeyCenter.shared
+        @Environment(\.appearsActive) private var appearsActive
 
         public init(_ title: String, name: Name) {
             self.title = title
             self.name = name
-            self.shortcut = KeyboardShortcuts.shortcut(for: name)
-            self.registrationError = KeyboardShortcuts.registrationError(for: name)
         }
 
+        var shortcut: Shortcut? { center.shortcut(for: name) }
+        private var isRecording: Bool { center.recordingName == name }
+
         public var body: some View {
+            let current = shortcut
             VStack(alignment: .trailing, spacing: 4) {
-                HStack {
+                HStack(spacing: 10) {
                     Text(title)
-                    Spacer()
-                    Button(isRecording ? "请按快捷键" : (shortcut?.displayValue ?? "录制")) {
-                        beginRecording()
-                    }
-                    .frame(minWidth: 130)
-                    .onDisappear {
-                        stopRecording()
+                    Spacer(minLength: 4)
+                    if let current {
+                        HStack(spacing: 4) {
+                            ForEach(current.keyLabels, id: \.self) { label in
+                                Text(label)
+                                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                                    .padding(.horizontal, 6)
+                                    .frame(minWidth: 23, minHeight: 21)
+                                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(current.keyLabels.joined(separator: " + "))
+                    } else {
+                        Text("未设置")
+                            .foregroundStyle(.secondary)
                     }
 
-                    Button("清除") {
-                        updateShortcut(nil)
+                    Button(isRecording ? "取消" : (current == nil ? "设置" : "修改")) {
+                        if isRecording {
+                            center.stopRecording()
+                        } else {
+                            center.beginRecording(for: name)
+                        }
                     }
-                    .disabled(shortcut == nil)
+                    Button("清除") {
+                        center.stopRecording()
+                        center.setShortcut(nil, for: name)
+                    }
+                    .disabled(current == nil || isRecording)
                 }
 
-                if let registrationError {
-                    Text(registrationError.localizedDescription)
+                if isRecording {
+                    Text(center.recordingHint)
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                } else if let error = center.registrationError(for: name) {
+                    Text(error.localizedDescription)
                         .font(.caption)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        }
-
-        private func beginRecording() {
-            stopRecording()
-            isRecording = true
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard isRecording else {
-                    return event
-                }
-
-                guard let key = Key.fromEventKeyCode(event.keyCode) else {
-                    NSSound.beep()
-                    return nil
-                }
-
-                let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                guard !modifiers.isEmpty else {
-                    NSSound.beep()
-                    return nil
-                }
-
-                updateShortcut(Shortcut(key, modifiers: modifiers))
-                stopRecording()
-                return nil
+            .onChange(of: appearsActive) {
+                if !appearsActive && isRecording { center.stopRecording() }
             }
-        }
-
-        private func stopRecording() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-            isRecording = false
-        }
-
-        private func updateShortcut(_ next: Shortcut?) {
-            registrationError = KeyboardShortcuts.setShortcut(next, for: name)
-            shortcut = registrationError == nil
-                ? next
-                : KeyboardShortcuts.shortcut(for: name)
-            if registrationError != nil {
-                NSSound.beep()
+            .onDisappear {
+                if isRecording { center.stopRecording() }
             }
         }
     }
 }
 
 @MainActor
-private final class HotKeyCenter {
+private final class HotKeyCenter: ObservableObject {
     static let shared = HotKeyCenter()
 
+    @Published private(set) var recordingName: KeyboardShortcuts.Name?
+    @Published private(set) var recordingHint = ""
+    private var monitor: Any?
     private var actions: [KeyboardShortcuts.Name: @MainActor () -> Void] = [:]
     private var hotKeyRefs: [KeyboardShortcuts.Name: EventHotKeyRef] = [:]
     private var idsToNames: [UInt32: KeyboardShortcuts.Name] = [:]
@@ -211,7 +209,37 @@ private final class HotKeyCenter {
 
     private init() {}
 
+    func beginRecording(for name: KeyboardShortcuts.Name) {
+        stopRecording()
+        recordingName = name
+        recordingHint = "请按新的组合键，按 Esc 取消"
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let name = self.recordingName else { return event }
+            if event.keyCode == kVK_Escape {
+                self.stopRecording()
+                return nil
+            }
+            guard let key = KeyboardShortcuts.Key.fromEventKeyCode(event.keyCode),
+                  event.modifierFlags.normalizedShortcutRawValue != 0 else {
+                self.recordingHint = "请同时按住修饰键和字母、数字等按键，按 Esc 取消"
+                return nil
+            }
+            self.stopRecording()
+            self.setShortcut(.init(key, modifiers: event.modifierFlags), for: name)
+            return nil
+        }
+    }
+
+    func stopRecording() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        recordingName = nil
+    }
+
     func register(name: KeyboardShortcuts.Name, action: @escaping @MainActor () -> Void) {
+        objectWillChange.send()
         actions[name] = action
         installHandlerIfNeeded()
         let error = registerCarbonHotKey(for: name)
@@ -233,10 +261,12 @@ private final class HotKeyCenter {
         return name.initial
     }
 
+    @discardableResult
     func setShortcut(
         _ shortcut: KeyboardShortcuts.Shortcut?,
         for name: KeyboardShortcuts.Name
     ) -> KeyboardShortcuts.RegistrationError? {
+        objectWillChange.send()
         let previousShortcut = self.shortcut(for: name)
 
         guard let shortcut else {
@@ -279,6 +309,12 @@ private final class HotKeyCenter {
 
     func handle(id: UInt32) {
         guard let name = idsToNames[id] else {
+            return
+        }
+        // Carbon can intercept an existing TTS shortcut before the local monitor.
+        if let target = recordingName, let shortcut = shortcut(for: name) {
+            stopRecording()
+            setShortcut(shortcut, for: target)
             return
         }
         actions[name]?()
@@ -427,22 +463,5 @@ private final class HotKeyCenter {
 private extension NSEvent.ModifierFlags {
     var normalizedShortcutRawValue: UInt {
         intersection([.command, .option, .control, .shift]).rawValue
-    }
-
-    var shortcutDisplay: String {
-        var value = ""
-        if contains(.control) {
-            value += "⌃"
-        }
-        if contains(.option) {
-            value += "⌥"
-        }
-        if contains(.shift) {
-            value += "⇧"
-        }
-        if contains(.command) {
-            value += "⌘"
-        }
-        return value
     }
 }
