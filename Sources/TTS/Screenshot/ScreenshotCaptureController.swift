@@ -131,12 +131,23 @@ final class ScreenshotCaptureController {
         Task { [weak self] in
             guard let self else { return }
             do {
-                if mode == .clipboard {
+                var excludeRecording = false
+                if mode == .clipboard || mode == .ocr || mode == .silentOCR {
                     let id = UUID()
                     self.noteSession = id
-                    self.appendToNote = await NoteCaptureClient.send(id, operation: CaptureWire.start) == 2
+                    let reply = await NoteCaptureClient.send(id, operation: mode == .clipboard ? CaptureWire.start : CaptureWire.startOCR)
+                    guard self.noteSession == id else { return }
+                    let include = mode == .clipboard && (reply == CaptureWire.includeWindow || reply == CaptureWire.includeAndAppend)
+                    self.appendToNote = reply == 2 || reply == CaptureWire.includeAndAppend
+                    excludeRecording = !include
                 }
-                let frozenScreens = try await self.captureScreenSnapshots(for: screens)
+                let session = self.noteSession
+                let frozenScreens = try await self.captureScreenSnapshots(for: screens, excludeRecording: excludeRecording)
+                guard self.noteSession == session else { return }
+                if !excludeRecording, let session {
+                    _ = await NoteCaptureClient.send(session, operation: CaptureWire.frozen)
+                    guard self.noteSession == session else { return }
+                }
                 guard self.isCapturing, self.activeMode == mode else { return }
                 self.presentCaptureOverlays(frozenScreens)
             } catch {
@@ -563,7 +574,7 @@ final class ScreenshotCaptureController {
     }
 
     private func captureScreenSnapshots(
-        for screens: [NSScreen]
+        for screens: [NSScreen], excludeRecording: Bool
     ) async throws -> [(screen: NSScreen, image: CGImage)] {
         let content = try await SCShareableContent.excludingDesktopWindows(
             false,
@@ -578,7 +589,7 @@ final class ScreenshotCaptureController {
             }
             let filter = SCContentFilter(
                 display: display,
-                excludingApplications: activeMode == .clipboard ? content.applications.filter { $0.bundleIdentifier == NoteCaptureClient.appID } : [],
+                excludingApplications: excludeRecording ? content.applications.filter { $0.bundleIdentifier == NoteCaptureClient.appID } : [],
                 exceptingWindows: []
             )
             let configuration = SCStreamConfiguration()

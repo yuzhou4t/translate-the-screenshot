@@ -1,5 +1,5 @@
 // Local, same-user protocol shared with TTS. One request per connection.
-// A request consists of operation, UUID text, big-endian length and optional PNG.
+// A request consists of operation, UUID text, big-endian length and optional PNG or UTF-8 text.
 import Foundation
 import Darwin
 
@@ -7,6 +7,9 @@ enum CaptureWire {
     static let path = FileManager.default.temporaryDirectory.appendingPathComponent("ai-recording-tts-v1.sock").path
     static let limit = 96 * 1024 * 1024
     static let start:UInt8 = 1, collect:UInt8 = 2, finish:UInt8 = 3, append:UInt8 = 4
+    static let memo:UInt8 = 5, frozen:UInt8 = 6, startOCR:UInt8 = 7
+    static let textLimit = 256 * 1024
+    static let includeWindow:UInt8 = 3, includeAndAppend:UInt8 = 4
     static func socketAtPath(listening: Bool) -> Int32 {
         var address = sockaddr_un()
         let size = MemoryLayout<sockaddr_un>.size
@@ -106,10 +109,17 @@ enum NoteCaptureClient {
     }
     @MainActor static func save(_ image:Data,id:UUID,append:Bool) async -> Bool {
         guard !image.isEmpty, image.count <= CaptureWire.limit, !Task.isCancelled else { return false }
-        let op = append ? CaptureWire.append : CaptureWire.collect
+        return await deliver(image, id:id, op:append ? CaptureWire.append : CaptureWire.collect)
+    }
+    @MainActor static func saveMemo(_ text:String, id:UUID) async -> Bool {
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= CaptureWire.textLimit, !Task.isCancelled else { return false }
+        return await deliver(Data(text.utf8), id:id, op:CaptureWire.memo)
+    }
+    @MainActor private static func deliver(_ image:Data, id:UUID, op:UInt8) async -> Bool {
         if let reply = await send(id,operation:op,image:image) { return reply == 1 }
         // Never start a second editor, or turn a lost append target into a new note.
-        guard !append, !Task.isCancelled, Bundle(url:location)?.bundleIdentifier == appID else { return false }
+        guard op != CaptureWire.append, !Task.isCancelled, Bundle(url:location)?.bundleIdentifier == appID else { return false }
         if NSRunningApplication.runningApplications(withBundleIdentifier:appID).isEmpty {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false

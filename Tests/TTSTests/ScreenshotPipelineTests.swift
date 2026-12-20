@@ -1,10 +1,44 @@
 #if canImport(Testing)
 @testable import TTS
 import AppKit
+import SwiftUI
 import Testing
 
 @Suite("Screenshot pipeline")
 struct ScreenshotPipelineTests {
+    @Test func memoReceiptSurvivesRetriesAndSeparatesVariants() {
+        var receipt = OCRMemoReceipt()
+        let raw = receipt.prepare("原文")
+        #expect(receipt.prepare("原文") == raw)
+        receipt.complete(raw)
+        #expect(receipt.contains("原文"))
+        #expect(!receipt.contains("处理后"))
+        let next = receipt.prepare("处理后")
+        #expect(next != raw)
+        receipt.complete(raw)
+        #expect(!receipt.contains("处理后"))
+        receipt.complete(next)
+        #expect(receipt.contains("处理后"))
+        #expect(receipt.contains("原文"))
+    }
+
+    @Test @MainActor func renderMemoActionIfRequested() throws {
+        guard let path = ProcessInfo.processInfo.environment["TTS_OCR_PREVIEW"] else { return }
+        _ = NSApplication.shared
+        let result = OCRResult(rawText: "原文", processedText: "课堂讨论记录\n整理本周学习笔记。", textBlocks: [], confidence: 0.98, processingMode: .plainText)
+        let view = OCRResultView(state: .result(result, sourceName: "截图 OCR"), onCopy: { _ in },
+            onAICleanup: { $0 }, onTranslate: { _ in }, supportsAICleanup: true, onClose: {})
+        let host = NSHostingView(rootView: view)
+        let panel = NSPanel(contentRect: NSRect(x: -5000, y: -5000, width: 480, height: 360),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: path))
+    }
+
     @Test func urlsSurviveOCRWithoutRewritingUserPlaceholders() {
         let text = "__TTS_URL_0__ https://example.com/__TTS_URL_1__ www.example.com/a?Q=93"
         #expect(OCRTextPostProcessor().process(text).text == text)

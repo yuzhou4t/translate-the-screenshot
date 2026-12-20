@@ -65,7 +65,9 @@ TTS 不是复杂的词典软件，也不是大而全的翻译平台。它更专�
 
 点「收集」或在选区按 ⌘ 回车，可以把带标注的原尺寸截图存入 ai recording，保留原剪贴板。已打开普通随手记时先临时隐藏窗口，收集时追加到同一条。没有打开时新建，应用未启动时会自动启动。失败时保留选区，可以重试。
 
-此联动要求本机同时安装 /Applications/TTS.app 和 /Applications/ai recording.app（Swift 2.0.1 或兼容版本）。在 ai recording 菜单栏勾选「TTS 静默收集」可关闭自动展开。两个应用仅通过当前用户的本机 Unix 套接字收发 PNG 和保存确认，不发起网络请求。
+此联动要求本机同时安装 /Applications/TTS.app 和 /Applications/ai recording.app（Swift 2.0.1 或兼容版本）。在 ai recording 菜单栏勾选「TTS 静默收集」可关闭自动展开。两个应用通过当前用户的本机 Unix 套接字收发 PNG、OCR 文字和保存确认。收集操作不发起网络请求。
+
+搭配 ai recording 2.3.0 时，截图或图片 OCR 结果右上角的「存入备忘录」会保存当前显示的文字，保留剪贴板。静默 OCR 仍只复制。普通截图默认隐藏 ai recording，想截面板本身时，先点面板上的相机，再在 30 秒内使用「截图到剪贴板」。
 
 ### OCR 与文本处理
 

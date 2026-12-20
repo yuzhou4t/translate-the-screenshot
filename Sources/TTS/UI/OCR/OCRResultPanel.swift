@@ -184,13 +184,29 @@ final class OCRResultPanel {
     }
 }
 
-private enum OCRResultPanelState: Equatable {
+enum OCRResultPanelState: Equatable {
     case loading
     case result(OCRResult, sourceName: String)
     case error(String)
 }
 
-private struct OCRResultView: View {
+struct OCRMemoReceipt {
+    private(set) var id = UUID()
+    private var requests = [String:UUID]()
+    private var saved = Set<UUID>()
+
+    mutating func prepare(_ text: String) -> UUID {
+        id = requests[text] ?? UUID()
+        requests[text] = id
+        return id
+    }
+    mutating func complete(_ request: UUID) {
+        if request == id { saved.insert(request) }
+    }
+    func contains(_ text: String) -> Bool { requests[text].map { saved.contains($0) } ?? false }
+}
+
+struct OCRResultView: View {
     var state: OCRResultPanelState
     var onCopy: (String) -> Void
     var onAICleanup: (String) async throws -> String
@@ -206,6 +222,8 @@ private struct OCRResultView: View {
     @State private var activeTranslationID: UUID?
     @State private var actionMessage: String?
     @State private var actionIsError = false
+    @State private var receipt = OCRMemoReceipt()
+    @State private var isSaving = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -232,6 +250,8 @@ private struct OCRResultView: View {
         .shadow(color: Color.black.opacity(0.16), radius: 20, y: 10)
         .tint(TTSVisualStyle.accent)
         .onChange(of: state) {
+            receipt = OCRMemoReceipt()
+            isSaving = false
             displayedTextMode = .processed
             aiCleanedText = nil
             isAICleaning = false
@@ -248,6 +268,32 @@ private struct OCRResultView: View {
             Text("OCR 识别")
                 .font(.headline)
             Spacer()
+            if case .result(let result, _) = state {
+                let text = displayedText(for: result)
+                let saved = receipt.contains(text)
+                Button {
+                    let request = receipt.prepare(text)
+                    isSaving = true
+                    actionMessage = nil
+                    Task { @MainActor in
+                        let ok = await NoteCaptureClient.saveMemo(text, id: request)
+                        guard receipt.id == request else { return }
+                        isSaving = false
+                        actionIsError = !ok
+                        if ok {
+                            receipt.complete(request)
+                            actionMessage = "已存入 ai recording · 备忘录，可按 ⌥ 空格搜索"
+                        } else {
+                            actionMessage = text.utf8.count > CaptureWire.textLimit ? "文字过长，请分段复制。" : "未确认保存，请检查 ai recording 后重试。"
+                        }
+                    }
+                } label: {
+                    Label(saved ? "已存入" : isSaving ? "保存中…" : "存入备忘录", systemImage: saved ? "checkmark" : "note.text.badge.plus")
+                }
+                .buttonStyle(TTSSecondaryButtonStyle())
+                .disabled(saved || isSaving || isAICleaning || isTranslating || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("将当前显示的文字存入 ai recording，不改变剪贴板")
+            }
             Button {
                 onClose()
             } label: {
@@ -303,6 +349,8 @@ private struct OCRResultView: View {
                     Text("原始 OCR").tag(OCRDisplayTextMode.raw)
                 }
                 .pickerStyle(.segmented)
+                .disabled(isSaving)
+                .onChange(of: displayedTextMode) { actionMessage = nil }
                 .frame(width: aiCleanedText == nil ? 220 : 300)
 
                 Spacer()
@@ -347,7 +395,7 @@ private struct OCRResultView: View {
                     }
                 }
                 .buttonStyle(TTSSecondaryButtonStyle())
-                .disabled(isAICleaning || isTranslating || preferredCleanupInput(for: result).isEmpty)
+                .disabled(isSaving || isAICleaning || isTranslating || preferredCleanupInput(for: result).isEmpty)
 
                 Button {
                     Task {
@@ -361,7 +409,7 @@ private struct OCRResultView: View {
                     }
                 }
                 .buttonStyle(TTSPrimaryButtonStyle())
-                .disabled(isAICleaning || isTranslating || preferredTranslationInput(for: result).isEmpty)
+                .disabled(isSaving || isAICleaning || isTranslating || preferredTranslationInput(for: result).isEmpty)
 
                 Text(sourceName)
                     .font(.caption)
