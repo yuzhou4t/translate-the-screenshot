@@ -6,20 +6,14 @@ import Testing
 
 @Suite("Screenshot pipeline")
 struct ScreenshotPipelineTests {
-    @Test func memoReceiptSurvivesRetriesAndSeparatesVariants() {
-        var receipt = OCRMemoReceipt()
-        let raw = receipt.prepare("原文")
-        #expect(receipt.prepare("原文") == raw)
-        receipt.complete(raw)
-        #expect(receipt.contains("原文"))
-        #expect(!receipt.contains("处理后"))
-        let next = receipt.prepare("处理后")
-        #expect(next != raw)
-        receipt.complete(raw)
-        #expect(!receipt.contains("处理后"))
-        receipt.complete(next)
-        #expect(receipt.contains("处理后"))
-        #expect(receipt.contains("原文"))
+    @Test func memoReviewSeparatesRetriesAndNeverUsesLegacySave() {
+        var requests = OCRMemoRequests()
+        let raw = requests.prepare("原文")
+        #expect(requests.prepare("原文") == raw)
+        #expect(requests.prepare("处理后") != raw)
+        #expect(requests.prepare("原文") == raw)
+        #expect(CaptureWire.reviewMemo != 5)
+        #expect(CaptureWire.ReviewReply.opened != .alreadySaved)
     }
 
     @Test @MainActor func renderMemoActionIfRequested() throws {

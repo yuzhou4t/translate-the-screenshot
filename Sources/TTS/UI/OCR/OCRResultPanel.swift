@@ -190,20 +190,15 @@ enum OCRResultPanelState: Equatable {
     case error(String)
 }
 
-struct OCRMemoReceipt {
+struct OCRMemoRequests {
     private(set) var id = UUID()
     private var requests = [String:UUID]()
-    private var saved = Set<UUID>()
-
     mutating func prepare(_ text: String) -> UUID {
         id = requests[text] ?? UUID()
         requests[text] = id
         return id
     }
-    mutating func complete(_ request: UUID) {
-        if request == id { saved.insert(request) }
-    }
-    func contains(_ text: String) -> Bool { requests[text].map { saved.contains($0) } ?? false }
+
 }
 
 struct OCRResultView: View {
@@ -222,8 +217,8 @@ struct OCRResultView: View {
     @State private var activeTranslationID: UUID?
     @State private var actionMessage: String?
     @State private var actionIsError = false
-    @State private var receipt = OCRMemoReceipt()
-    @State private var isSaving = false
+    @State private var requests = OCRMemoRequests()
+    @State private var isOpeningDraft = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -250,8 +245,8 @@ struct OCRResultView: View {
         .shadow(color: Color.black.opacity(0.16), radius: 20, y: 10)
         .tint(TTSVisualStyle.accent)
         .onChange(of: state) {
-            receipt = OCRMemoReceipt()
-            isSaving = false
+            requests = OCRMemoRequests()
+            isOpeningDraft = false
             displayedTextMode = .processed
             aiCleanedText = nil
             isAICleaning = false
@@ -270,29 +265,34 @@ struct OCRResultView: View {
             Spacer()
             if case .result(let result, _) = state {
                 let text = displayedText(for: result)
-                let saved = receipt.contains(text)
                 Button {
-                    let request = receipt.prepare(text)
-                    isSaving = true
+                    let request = requests.prepare(text)
+                    isOpeningDraft = true
                     actionMessage = nil
                     Task { @MainActor in
-                        let ok = await NoteCaptureClient.saveMemo(text, id: request)
-                        guard receipt.id == request else { return }
-                        isSaving = false
-                        actionIsError = !ok
-                        if ok {
-                            receipt.complete(request)
-                            actionMessage = "已存入 ai recording · 备忘录，可按 ⌥ 空格搜索"
-                        } else {
-                            actionMessage = text.utf8.count > CaptureWire.textLimit ? "文字过长，请分段复制。" : "未确认保存，请检查 ai recording 后重试。"
+                        let reply = await NoteCaptureClient.reviewMemo(text, id: request)
+                        guard requests.id == request else { return }
+                        isOpeningDraft = false
+                        switch reply {
+                        case .opened:
+                            onClose()
+                        case .alreadySaved:
+                            actionIsError = false
+                            actionMessage = "这段文字已保存到 ai recording。"
+                        case .busy:
+                            actionIsError = true
+                            actionMessage = "有一份未完成的草稿。请按 ⌥ 空格处理后再试。"
+                        case .failed:
+                            actionIsError = true
+                            actionMessage = text.utf8.count > CaptureWire.textLimit ? "文字过长，请分段复制。" : "未打开草稿，请检查 ai recording 是否已更新。"
                         }
                     }
                 } label: {
-                    Label(saved ? "已存入" : isSaving ? "保存中…" : "存入备忘录", systemImage: saved ? "checkmark" : "note.text.badge.plus")
+                    Label(isOpeningDraft ? "打开中…" : "存入备忘录…", systemImage: "note.text.badge.plus")
                 }
                 .buttonStyle(TTSSecondaryButtonStyle())
-                .disabled(saved || isSaving || isAICleaning || isTranslating || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help("将当前显示的文字存入 ai recording，不改变剪贴板")
+                .disabled(isOpeningDraft || isAICleaning || isTranslating || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("在 ai recording 中编辑并确认保存当前文字，保留剪贴板")
             }
             Button {
                 onClose()
@@ -349,7 +349,7 @@ struct OCRResultView: View {
                     Text("原始 OCR").tag(OCRDisplayTextMode.raw)
                 }
                 .pickerStyle(.segmented)
-                .disabled(isSaving)
+                .disabled(isOpeningDraft)
                 .onChange(of: displayedTextMode) { actionMessage = nil }
                 .frame(width: aiCleanedText == nil ? 220 : 300)
 
@@ -395,7 +395,7 @@ struct OCRResultView: View {
                     }
                 }
                 .buttonStyle(TTSSecondaryButtonStyle())
-                .disabled(isSaving || isAICleaning || isTranslating || preferredCleanupInput(for: result).isEmpty)
+                .disabled(isOpeningDraft || isAICleaning || isTranslating || preferredCleanupInput(for: result).isEmpty)
 
                 Button {
                     Task {
@@ -409,7 +409,7 @@ struct OCRResultView: View {
                     }
                 }
                 .buttonStyle(TTSPrimaryButtonStyle())
-                .disabled(isSaving || isAICleaning || isTranslating || preferredTranslationInput(for: result).isEmpty)
+                .disabled(isOpeningDraft || isAICleaning || isTranslating || preferredTranslationInput(for: result).isEmpty)
 
                 Text(sourceName)
                     .font(.caption)
