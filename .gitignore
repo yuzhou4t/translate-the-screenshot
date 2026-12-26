@@ -19,3 +19,9 @@ xcuserdata/
 
 # Local Python collector bytecode
 __pycache__/
+
+# Pawline local workflow and verification artifacts
+/.pawline/
+/runtime/
+/workflow/tasks/
+/docs/briefs/
