@@ -45,6 +45,9 @@ final class OCRResultPanel {
     }
 
     private func show(state: OCRResultPanelState, near point: NSPoint) {
+        if case .result = state {
+            Task { await RecordingAvailability.shared.refresh() }
+        }
         let view = OCRResultView(
             state: state,
             onCopy: copyToPasteboard(_:),
@@ -202,6 +205,7 @@ struct OCRMemoRequests {
 }
 
 struct OCRResultView: View {
+    @ObservedObject var availability: RecordingAvailability = .shared
     var state: OCRResultPanelState
     var onCopy: (String) -> Void
     var onAICleanup: (String) async throws -> String
@@ -218,7 +222,9 @@ struct OCRResultView: View {
     @State private var actionMessage: String?
     @State private var actionIsError = false
     @State private var requests = OCRMemoRequests()
-    @State private var isOpeningDraft = false
+    @State private var activeDraftAttempt: UUID?
+    @State private var showingDraftFeedback = false
+    private var isOpeningDraft: Bool { activeDraftAttempt != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -244,9 +250,15 @@ struct OCRResultView: View {
         )
         .shadow(color: Color.black.opacity(0.16), radius: 20, y: 10)
         .tint(TTSVisualStyle.accent)
+        .onChange(of: availability.installation) {
+            // Ignore any late reply and keep the displayed text and retry UUIDs.
+            activeDraftAttempt = nil
+            if showingDraftFeedback { actionMessage = nil; showingDraftFeedback = false }
+        }
         .onChange(of: state) {
             requests = OCRMemoRequests()
-            isOpeningDraft = false
+            activeDraftAttempt = nil
+            showingDraftFeedback = false
             displayedTextMode = .processed
             aiCleanedText = nil
             isAICleaning = false
@@ -263,16 +275,20 @@ struct OCRResultView: View {
             Text("OCR 识别")
                 .font(.headline)
             Spacer()
-            if case .result(let result, _) = state {
+            if let target = availability.installation, case .result(let result, _) = state {
                 let text = displayedText(for: result)
                 Button {
                     let request = requests.prepare(text)
-                    isOpeningDraft = true
+                    let attempt = UUID()
+                    activeDraftAttempt = attempt
                     actionMessage = nil
+                    showingDraftFeedback = false
                     Task { @MainActor in
-                        let reply = await NoteCaptureClient.reviewMemo(text, id: request)
-                        guard requests.id == request else { return }
-                        isOpeningDraft = false
+                        let reply = await NoteCaptureClient.shared.reviewMemo(text, id: request, to: target)
+                        guard requests.id == request, activeDraftAttempt == attempt else { return }
+                        activeDraftAttempt = nil
+                        guard availability.installation == target else { return }
+                        showingDraftFeedback = true
                         switch reply {
                         case .opened:
                             onClose()
@@ -475,6 +491,7 @@ struct OCRResultView: View {
 
     private func triggerAICleanup(using result: OCRResult) async {
         actionMessage = nil
+        showingDraftFeedback = false
 
         guard supportsAICleanup else {
             actionIsError = true
@@ -509,6 +526,7 @@ struct OCRResultView: View {
 
     private func triggerTranslate(using result: OCRResult) async {
         actionMessage = nil
+        showingDraftFeedback = false
         let requestID = UUID()
         let presentationState = state
         activeTranslationID = requestID

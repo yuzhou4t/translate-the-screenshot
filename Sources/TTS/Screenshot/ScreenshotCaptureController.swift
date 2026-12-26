@@ -47,8 +47,7 @@ final class ScreenshotCaptureController {
     private var overlayWindows: [ScreenshotOverlayWindow] = []
     private var annotationWindow: ScreenshotAnnotationWindow?
     private var clipboardEncodingTask: Task<Void, Never>?
-    private var noteSession: UUID?
-    private var appendToNote = false
+    private var noteSession: NoteSession?
     private var isCapturing = false
     private var didHideSystemCursor = false
     private var activeMode: ScreenshotCaptureMode = .translate
@@ -133,20 +132,20 @@ final class ScreenshotCaptureController {
             do {
                 var excludeRecording = false
                 if mode == .clipboard || mode == .ocr || mode == .silentOCR {
-                    let id = UUID()
-                    self.noteSession = id
-                    let reply = await NoteCaptureClient.send(id, operation: mode == .clipboard ? CaptureWire.start : CaptureWire.startOCR)
-                    guard self.noteSession == id else { return }
-                    let include = mode == .clipboard && (reply == CaptureWire.includeWindow || reply == CaptureWire.includeAndAppend)
-                    self.appendToNote = reply == 2 || reply == CaptureWire.includeAndAppend
-                    excludeRecording = !include
+                    let session = await NoteCaptureClient.shared.begin(id: UUID(), clipboard: mode == .clipboard)
+                    guard self.isCapturing, self.activeMode == mode else {
+                        await NoteCaptureClient.shared.signal(session, operation: CaptureWire.finish)
+                        return
+                    }
+                    self.noteSession = session
+                    excludeRecording = mode != .clipboard || !session.includesWindow
                 }
                 let session = self.noteSession
                 let frozenScreens = try await self.captureScreenSnapshots(for: screens, excludeRecording: excludeRecording)
-                guard self.noteSession == session else { return }
+                guard self.noteSession?.id == session?.id else { return }
                 if !excludeRecording, let session {
-                    _ = await NoteCaptureClient.send(session, operation: CaptureWire.frozen)
-                    guard self.noteSession == session else { return }
+                    await NoteCaptureClient.shared.signal(session, operation: CaptureWire.frozen)
+                    guard self.noteSession?.id == session.id else { return }
                 }
                 guard self.isCapturing, self.activeMode == mode else { return }
                 self.presentCaptureOverlays(frozenScreens)
@@ -335,10 +334,9 @@ final class ScreenshotCaptureController {
     }
 
     private func endNoteSession() {
-        guard let id = noteSession else { return }
+        guard let session = noteSession else { return }
         noteSession = nil
-        appendToNote = false
-        Task { _ = await NoteCaptureClient.send(id, operation: CaptureWire.finish) }
+        Task { await NoteCaptureClient.shared.signal(session, operation: CaptureWire.finish) }
     }
 
     private func closeOverlays(continuing: Bool = false) {
@@ -589,7 +587,7 @@ final class ScreenshotCaptureController {
             }
             let filter = SCContentFilter(
                 display: display,
-                excludingApplications: excludeRecording ? content.applications.filter { $0.bundleIdentifier == NoteCaptureClient.appID } : [],
+                excludingApplications: excludeRecording ? content.applications.filter { $0.bundleIdentifier == RecordingInstallation.appID } : [],
                 exceptingWindows: []
             )
             let configuration = SCStreamConfiguration()
@@ -832,10 +830,11 @@ final class ScreenshotCaptureController {
             }
         }
         window.onCollectedImage = { [weak self, weak window] image, size, rect in
-            guard let self, let window, let id = self.noteSession,
+            guard let self, let window, let session = self.noteSession,
+                  let target = RecordingAvailability.shared.installation,
                   self.clipboardEncodingTask == nil, !window.isCollecting else { return }
             window.isCollecting = true
-            let append = self.appendToNote
+            let append = session.append
             let point = NSPoint(x: rect.maxX, y: rect.maxY)
             self.clipboardEncodingTask = Task {
                 let png = await Task.detached(priority: .userInitiated) {
@@ -843,13 +842,15 @@ final class ScreenshotCaptureController {
                 }.value
                 var success = false
                 if let png, !Task.isCancelled, window.stillDisplays(image) {
-                    success = await NoteCaptureClient.save(png, id: id, append: append)
+                    success = await NoteCaptureClient.shared.save(png, session: session, to: target)
                 }
-                guard self.noteSession == id else { return }
+                guard self.noteSession?.id == session.id else { return }
                 self.clipboardEncodingTask = nil
                 window.isCollecting = false
                 guard success else {
-                    self.clipboardToastPanel.show("收集失败，请检查 ai recording 后重试", near: point)
+                    let message = RecordingAvailability.shared.installation == target
+                        ? "收集失败，请检查 ai recording 后重试" : "收集目标已变更，截图已保留"
+                    self.clipboardToastPanel.show(message, near: point)
                     return
                 }
                 self.closeAnnotationEditor()

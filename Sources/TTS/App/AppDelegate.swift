@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        RecordingAvailability.start()
         services.hotkeyManager.start()
         services.screenRecordingController.onStateChanged = { [weak self] in
             self?.updateStatusItemAppearance()

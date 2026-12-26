@@ -2,6 +2,7 @@
 @testable import TTS
 import AppKit
 import SwiftUI
+import Synchronization
 import Testing
 
 @Suite("Screenshot pipeline")
@@ -17,20 +18,107 @@ struct ScreenshotPipelineTests {
     }
 
     @Test @MainActor func renderMemoActionIfRequested() throws {
-        guard let path = ProcessInfo.processInfo.environment["TTS_OCR_PREVIEW"] else { return }
+        guard let path = ProcessInfo.processInfo.environment["TTS_OCR_PREVIEW"], !path.isEmpty else { return }
+        let output = URL(fileURLWithPath: path)
+        let file = output.pathExtension.lowercased() == "png" && !output.hasDirectoryPath
+        let directory = file ? output.deletingLastPathComponent() : output
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func snapshot(_ view: NSView, name: String) throws -> Data {
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            let target: URL
+            if file {
+                target = name == "ocr-linked" ? output :
+                    directory.appendingPathComponent(output.deletingPathExtension().lastPathComponent + "-" + name + ".png")
+            } else {
+                target = directory.appendingPathComponent(name + ".png")
+            }
+            try png.write(to: target)
+            return png
+        }
         _ = NSApplication.shared
-        let result = OCRResult(rawText: "原文", processedText: "课堂讨论记录\n整理本周学习笔记。", textBlocks: [], confidence: 0.98, processingMode: .plainText)
-        let view = OCRResultView(state: .result(result, sourceName: "截图 OCR"), onCopy: { _ in },
-            onAICleanup: { $0 }, onTranslate: { _ in }, supportsAICleanup: true, onClose: {})
-        let host = NSHostingView(rootView: view)
+        let fixture = RecordingInstallation(url: URL(fileURLWithPath: "/synthetic/Notes.app"),
+                                            fileID: 1, codeHash: Data([1]))
+        let result = OCRResult(rawText: "原文", processedText: "课堂讨论记录\n整理本周学习笔记。", textBlocks: [],
+                               confidence: 0.98, processingMode: .plainText)
         let panel = NSPanel(contentRect: NSRect(x: -5000, y: -5000, width: 480, height: 360),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.contentView = host
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: URL(fileURLWithPath: path))
+        let toolbar = ScreenshotAnnotationToolbarPanel(canCollect: false)
+        var previous: Data?
+        for linked in [false, true] {
+            let state = RecordingAvailability(installation: linked ? fixture : nil) { nil }
+            let suffix = linked ? "linked" : "standalone"
+            let view = OCRResultView(availability: state, state: .result(result, sourceName: "图片 OCR"),
+                                     onCopy: { _ in }, onAICleanup: { $0 }, onTranslate: { _ in },
+                                     supportsAICleanup: true, onClose: {})
+            let host = NSHostingView(rootView: view)
+            panel.contentView = host
+            let png = try snapshot(host, name: "ocr-" + suffix)
+            #expect(previous != png)
+            previous = png
+            toolbar.setCollectionAvailable(linked)
+            let content = try #require(toolbar.contentView)
+            _ = try snapshot(content, name: "toolbar-" + suffix)
+            let stack = try #require(content.subviews.compactMap { $0 as? NSStackView }.first)
+            let buttons = stack.arrangedSubviews.compactMap { $0 as? NSButton }
+            #expect(buttons.contains { $0.title == "收集" } == linked)
+            #expect(buttons.contains { $0.toolTip?.contains("⌘Return") == true } == linked)
+            #expect(buttons.last?.title == "复制")
+            #expect(content.frame.width == (linked ? 704 : 622))
+        }
+        toolbar.setCollectionAvailable(false)
+        #expect(!toolbar.canCollect && toolbar.frame.width == 622)
+
+    }
+
+    @Test @MainActor func liveToolbarTracksInstallationWithoutUsingTheClipboard() async throws {
+        _ = NSApplication.shared
+        let fixture = RecordingInstallation(url: URL(fileURLWithPath: "/synthetic/Notes.app"),
+                                            fileID: 1, codeHash: Data([1]))
+        let installed = Mutex(true)
+        let availability = RecordingAvailability { installed.withLock { $0 } ? fixture : nil }
+        let image = try makeTestImage()
+        let rect = CGRect(x: -5000, y: -5000, width: 400, height: 80)
+        let window = ScreenshotAnnotationWindow(image: image, selectionRect: rect, frozenImage: image,
+                                                screenFrame: rect, availability: availability)
+        defer { window.dismissEditor() }
+        var collected = 0
+        var copied = 0
+        var cancelled = 0
+        window.onCollectedImage = { _, _, _ in collected += 1 }
+        window.onCopiedImage = { _, _, _ in copied += 1 }
+        window.onCancelled = { cancelled += 1 }
+        func key(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        let toolbar = try #require(window.childWindows?.compactMap { $0 as? ScreenshotAnnotationToolbarPanel }.first)
+        #expect(!toolbar.canCollect && toolbar.frame.width == 622)
+        try key(36, .command)
+        try key(76, .command)
+        #expect(collected == 0 && copied == 0)
+        window.makeFirstResponder(window.contentView)
+        try key(36)
+        try key(53)
+        #expect(copied == 1 && cancelled == 1)
+        await availability.refresh()
+        try key(36, .command)
+        #expect(collected == 1 && copied == 1)
+        #expect(toolbar.canCollect && toolbar.frame.width == 704)
+        installed.withLock { $0 = false }
+        await availability.refresh()
+        try key(36, .command)
+        #expect(collected == 1 && copied == 1)
+        #expect(!toolbar.canCollect && toolbar.frame.width == 622)
+        installed.withLock { $0 = true }
+        await availability.refresh()
+        try key(76, .command)
+        #expect(collected == 2 && copied == 1)
+        #expect(toolbar.canCollect && toolbar.frame.width == 704)
     }
 
     @Test func urlsSurviveOCRWithoutRewritingUserPlaceholders() {

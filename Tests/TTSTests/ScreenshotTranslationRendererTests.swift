@@ -50,8 +50,8 @@ func checkScreenshotTranslationRendererPreservesButtonSurface() {
         selectedSegmentID: nil
     )
 
-    writePNG(exportedImage, to: "/private/tmp/tts-renderer-regression-export.png")
-    writePNG(liveImage, to: "/private/tmp/tts-renderer-regression-live.png")
+    writePNG(exportedImage, to: "tts-renderer-regression-export.png")
+    writePNG(liveImage, to: "tts-renderer-regression-live.png")
 
     let originalPixelSize = cgPixelSize(of: originalImage)
     for (label, image) in [("export", exportedImage), ("live", liveImage)] {
@@ -215,5 +215,5 @@ private func writePNG(
           ) else {
         preconditionFailure("failed to encode renderer regression image")
     }
-    try! data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    try! data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent(path), options: .atomic)
 }

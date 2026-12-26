@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 @MainActor
 final class ScreenshotOverlayWindow: NSPanel {
@@ -477,6 +478,7 @@ final class ScreenshotAnnotationWindow: NSPanel {
 
     private let editorView: ScreenshotAnnotationView
     private let toolbarPanel: ScreenshotAnnotationToolbarPanel
+    private var installationChanges: AnyCancellable?
     private let frozenImage: CGImage
     private let sourceScreenFrame: CGRect
     private var shieldWindows: [ScreenshotAnnotationShieldWindow] = []
@@ -485,13 +487,14 @@ final class ScreenshotAnnotationWindow: NSPanel {
         image: CGImage,
         selectionRect: CGRect,
         frozenImage: CGImage,
-        screenFrame: CGRect
+        screenFrame: CGRect,
+        availability: RecordingAvailability = .shared
     ) {
         editorView = ScreenshotAnnotationView(
             image: image,
             logicalSize: selectionRect.size
         )
-        toolbarPanel = ScreenshotAnnotationToolbarPanel()
+        toolbarPanel = ScreenshotAnnotationToolbarPanel(canCollect: availability.installation != nil)
         self.frozenImage = frozenImage
         sourceScreenFrame = screenFrame.standardized
         super.init(
@@ -554,6 +557,11 @@ final class ScreenshotAnnotationWindow: NSPanel {
 
         addChildWindow(toolbarPanel, ordered: .above)
         positionToolbar()
+        installationChanges = availability.$installation.map { $0 != nil }
+            .removeDuplicates().dropFirst().sink { [weak self] available in
+                self?.toolbarPanel.setCollectionAvailable(available)
+                self?.positionToolbar()
+            }
     }
 
     override var canBecomeKey: Bool {
@@ -567,7 +575,7 @@ final class ScreenshotAnnotationWindow: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         if isCollecting { return }
         if event.type == .keyDown, event.modifierFlags.contains(.command), [36,76].contains(event.keyCode) {
-            copyResult(collect: true)
+            if toolbarPanel.canCollect { copyResult(collect: true) }
             return
         }
         if event.type == .keyDown, event.keyCode == 53 {
@@ -599,7 +607,7 @@ final class ScreenshotAnnotationWindow: NSPanel {
     }
 
     private func copyResult(collect: Bool = false) {
-        guard !isCollecting else { return }
+        guard !isCollecting, !collect || toolbarPanel.canCollect else { return }
         guard let image = editorView.renderedImage() else {
             onCopyFailed?()
             return
@@ -659,7 +667,7 @@ final class ScreenshotAnnotationWindow: NSPanel {
     }
 
     private func positionToolbar() {
-        let toolbarSize = ScreenshotAnnotationToolbarPanel.preferredSize
+        let toolbarSize = toolbarPanel.frame.size
         let targetScreen = NSScreen.screens.max { first, second in
             intersectionArea(first.frame, frame) < intersectionArea(second.frame, frame)
         }
@@ -787,8 +795,10 @@ private final class ScreenshotAnnotationShieldView: NSView {
 }
 
 @MainActor
-private final class ScreenshotAnnotationToolbarPanel: NSPanel {
-    static let preferredSize = NSSize(width: 716, height: 60)
+final class ScreenshotAnnotationToolbarPanel: NSPanel {
+    private let stack = NSStackView()
+    private var collectButton: NSButton?
+    var canCollect: Bool { collectButton != nil }
     private static let toolButtonWidth: CGFloat = 72
     private static let buttonHeight: CGFloat = 36
 
@@ -806,9 +816,9 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
         action: nil
     )
 
-    init() {
+    init(canCollect: Bool) {
         super.init(
-            contentRect: CGRect(origin: .zero, size: Self.preferredSize),
+            contentRect: CGRect(x: 0, y: 0, width: 622, height: 60),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -881,16 +891,6 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
         )
         cancel.toolTip = "取消截图（Esc）"
 
-        let collect = ScreenshotToolbarButton(
-            title: "收集",
-            kind: .secondary,
-            target: self,
-            action: #selector(collectPressed)
-        )
-        configureActionButton(collect, symbolName: "square.and.arrow.down", width: 74, isPrimary: false)
-        collect.toolTip = "收进 ai recording 随手记（⌘Return）"
-        collect.setAccessibilityLabel("收集")
-
         let copy = ScreenshotToolbarButton(
             title: "复制",
             kind: .primary,
@@ -904,17 +904,17 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
             isPrimary: true
         )
         copy.keyEquivalent = "\r"
+        copy.keyEquivalentModifierMask = []
         copy.toolTip = "复制到剪贴板（Return）"
 
-        let stack = NSStackView(views: [
+        [
             toolStack,
             makeSeparator(),
             undoButton,
             makeSeparator(),
             cancel,
-            collect,
             copy
-        ])
+        ].forEach { stack.addArrangedSubview($0) }
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.distribution = .fill
@@ -928,6 +928,24 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
         ])
 
         updateSelectedTool(.move)
+        setCollectionAvailable(canCollect)
+    }
+
+    func setCollectionAvailable(_ available: Bool) {
+        guard available != canCollect else { return }
+        if available {
+            let button = ScreenshotToolbarButton(title: "收集", kind: .secondary, target: self,
+                                                 action: #selector(collectPressed))
+            configureActionButton(button, symbolName: "square.and.arrow.down", width: 74, isPrimary: false)
+            button.toolTip = "收进 ai recording 随手记（⌘Return）"
+            button.setAccessibilityLabel("收集")
+            collectButton = button
+            stack.insertArrangedSubview(button, at: stack.arrangedSubviews.count - 1)
+        } else {
+            collectButton?.removeFromSuperview()
+            collectButton = nil
+        }
+        setContentSize(NSSize(width: 622 + (available ? 74 + stack.spacing : 0), height: 60))
     }
 
     override var canBecomeKey: Bool {
@@ -1072,7 +1090,7 @@ private final class ScreenshotAnnotationToolbarPanel: NSPanel {
         onCancel?()
     }
 
-    @objc private func collectPressed() { onCollect?() }
+    @objc private func collectPressed() { if canCollect { onCollect?() } }
 
     @objc private func copyPressed() {
         onCopy?()

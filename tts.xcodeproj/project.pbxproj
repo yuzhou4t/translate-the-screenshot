@@ -38,6 +38,7 @@
 		200000000000000000000013 /* VolcengineTranslateProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000013 /* VolcengineTranslateProvider.swift */; };
 		200000000000000000000014 /* ScreenshotCaptureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000014 /* ScreenshotCaptureController.swift */; };
 		2000000000000000000000F1 /* CaptureWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000F1 /* CaptureWire.swift */; };
+		2000000000000000000000F2 /* RecordingInstallation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000F2 /* RecordingInstallation.swift */; };
 		200000000000000000000015 /* ScreenshotOverlayWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000015 /* ScreenshotOverlayWindow.swift */; };
 		200000000000000000000016 /* ClipboardManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000016 /* ClipboardManager.swift */; };
 		200000000000000000000017 /* KeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000017 /* KeychainService.swift */; };
@@ -165,6 +166,7 @@
 		100000000000000000000013 /* VolcengineTranslateProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/VolcengineTranslateProvider.swift; sourceTree = "<group>"; };
 		100000000000000000000014 /* ScreenshotCaptureController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screenshot/ScreenshotCaptureController.swift; sourceTree = "<group>"; };
 		1000000000000000000000F1 /* CaptureWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screenshot/CaptureWire.swift; sourceTree = "<group>"; };
+		1000000000000000000000F2 /* RecordingInstallation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screenshot/RecordingInstallation.swift; sourceTree = "<group>"; };
 		100000000000000000000015 /* ScreenshotOverlayWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screenshot/ScreenshotOverlayWindow.swift; sourceTree = "<group>"; };
 		100000000000000000000016 /* ClipboardManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/ClipboardManager.swift; sourceTree = "<group>"; };
 		100000000000000000000017 /* KeychainService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/KeychainService.swift; sourceTree = "<group>"; };
@@ -381,6 +383,7 @@
 				100000000000000000000042 /* ScreenshotArtifactRetention.swift */,
 				100000000000000000000014 /* ScreenshotCaptureController.swift */,
 				1000000000000000000000F1 /* CaptureWire.swift */,
+				1000000000000000000000F2 /* RecordingInstallation.swift */,
 				100000000000000000000015 /* ScreenshotOverlayWindow.swift */,
 				100000000000000000000043 /* ScreenshotTranslationOverlayRenderer.swift */,
 				100000000000000000000044 /* TextAtom.swift */,
@@ -578,6 +581,7 @@
 				200000000000000000000042 /* ScreenshotArtifactRetention.swift in Sources */,
 				200000000000000000000014 /* ScreenshotCaptureController.swift in Sources */,
 				2000000000000000000000F1 /* CaptureWire.swift in Sources */,
+				2000000000000000000000F2 /* RecordingInstallation.swift in Sources */,
 				200000000000000000000015 /* ScreenshotOverlayWindow.swift in Sources */,
 				200000000000000000000043 /* ScreenshotTranslationOverlayRenderer.swift in Sources */,
 				200000000000000000000044 /* TextAtom.swift in Sources */,

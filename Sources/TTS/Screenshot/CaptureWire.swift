@@ -46,12 +46,12 @@ enum CaptureWire {
         }
         return fd
     }
-    static func check(_ fd:Int32, peer:String, seconds:Int) -> Bool {
+    static func check(_ fd:Int32, peer:String, expectedPID:pid_t, seconds:Int) -> Bool {
         var uid:uid_t = 0, gid:gid_t = 0, pid:pid_t = 0
         var length = socklen_t(MemoryLayout.size(ofValue:pid))
         var buffer = [CChar](repeating:0,count:4096)
         guard getpeereid(fd,&uid,&gid) == 0, uid == getuid(),
-              getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&length) == 0,
+              getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&length) == 0, pid == expectedPID,
               proc_pidpath(pid,&buffer,UInt32(buffer.count)) > 0,
               String(decoding:buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern:$0) },as:UTF8.self) == peer else { return false }
         var timeout = timeval(tv_sec:seconds,tv_usec:0)
@@ -92,47 +92,136 @@ enum CaptureWire {
 
 import AppKit
 
-enum NoteCaptureClient {
-    static let appID = "com.yuzhou4tc.ai-recording.native"
-    static let location = URL(fileURLWithPath:"/Applications/ai recording.app")
-    static func send(_ id:UUID, operation:UInt8, image:Data = Data()) async -> UInt8? {
-        await Task.detached(priority:.userInitiated) {
-            guard image.count <= CaptureWire.limit else { return nil }
-            let fd = CaptureWire.socketAtPath(listening:false)
-            guard fd >= 0 else { return nil }
-            defer { close(fd) }
-            guard CaptureWire.check(fd,peer:location.appendingPathComponent("Contents/MacOS/AIRecording").path,seconds:image.isEmpty ? 1 : 6) else { return nil }
-            var header = Data([operation])
-            header.append(contentsOf:id.uuidString.utf8)
-            withUnsafeBytes(of:UInt32(image.count).bigEndian) { header.append(contentsOf:$0) }
-            guard CaptureWire.write(fd,header), CaptureWire.write(fd,image) else { return nil }
-            return CaptureWire.read(fd,1)?.first
-        }.value
-    }
-    @MainActor static func save(_ image:Data,id:UUID,append:Bool) async -> Bool {
-        guard !image.isEmpty, image.count <= CaptureWire.limit, !Task.isCancelled else { return false }
-        return await deliver(image, id:id, op:append ? CaptureWire.append : CaptureWire.collect) == 1
-    }
-    @MainActor static func reviewMemo(_ text:String, id:UUID) async -> CaptureWire.ReviewReply {
-        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-              text.utf8.count <= CaptureWire.textLimit, !Task.isCancelled else { return .failed }
-        let reply = await deliver(Data(text.utf8), id:id, op:CaptureWire.reviewMemo)
-        return CaptureWire.ReviewReply(rawValue:reply) ?? .failed
-    }
-    @MainActor private static func deliver(_ image:Data, id:UUID, op:UInt8) async -> UInt8 {
-        if let reply = await send(id,operation:op,image:image) { return reply }
-        // Never start a second editor, or turn a lost append target into a new note.
-        guard op != CaptureWire.append, !Task.isCancelled, Bundle(url:location)?.bundleIdentifier == appID else { return 0 }
-        if NSRunningApplication.runningApplications(withBundleIdentifier:appID).isEmpty {
+struct NotePeer: Equatable, Sendable {
+    let installation: RecordingInstallation
+    let pid: pid_t
+}
+
+struct NoteSession: Sendable {
+    let id: UUID
+    let peer: NotePeer?
+    let reply: UInt8?
+    var append: Bool { reply == 2 || reply == CaptureWire.includeAndAppend }
+    var includesWindow: Bool { reply == CaptureWire.includeWindow || reply == CaptureWire.includeAndAppend }
+}
+
+@MainActor
+struct NoteCaptureClient {
+    enum Running { case stopped, conflict, active(pid_t) }
+    enum Response: Equatable, Sendable { case unavailable, failed, reply(UInt8) }
+
+    static let shared = NoteCaptureClient(
+        availability: .shared,
+        running: { installation in
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: RecordingInstallation.appID)
+            guard !apps.isEmpty else { return .stopped }
+            guard apps.count == 1, let app = apps.first, !app.isTerminated,
+                  app.executableURL?.path == installation.executable.path else { return .conflict }
+            return .active(app.processIdentifier)
+        },
+        launch: { installation in
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
             config.arguments = ["--receive-tts"]
-            guard (try? await NSWorkspace.shared.openApplication(at:location,configuration:config)) != nil else { return 0 }
+            guard let app = try? await NSWorkspace.shared.openApplication(at: installation.url, configuration: config),
+                  app.bundleIdentifier == RecordingInstallation.appID,
+                  app.executableURL?.path == installation.executable.path else { return nil }
+            return app.processIdentifier
+        },
+        exchange: { peer, id, operation, payload in
+            await Task.detached(priority: .userInitiated) {
+                let fd = CaptureWire.socketAtPath(listening: false)
+                guard fd >= 0 else { return Response.unavailable }
+                defer { close(fd) }
+                guard CaptureWire.check(fd, peer: peer.installation.executable.path, expectedPID: peer.pid,
+                                        seconds: payload.isEmpty ? 1 : 6),
+                      peer.installation.matchesProcess(peer.pid) else { return .failed }
+                let header = header(id: id, operation: operation, length: payload.count)
+                guard CaptureWire.write(fd, header), CaptureWire.write(fd, payload),
+                      let byte = CaptureWire.read(fd, 1)?.first else { return .failed }
+                return .reply(byte)
+            }.value
         }
-        for _ in 0..<40 {
-            try? await Task.sleep(for:.milliseconds(100))
-            guard !Task.isCancelled else { break }
-            if let reply = await send(id,operation:op,image:image) { return reply }
+    )
+
+    let availability: RecordingAvailability
+    let running: (RecordingInstallation) -> Running
+    let launch: (RecordingInstallation) async -> pid_t?
+    let exchange: (NotePeer, UUID, UInt8, Data) async -> Response
+
+    nonisolated static func header(id: UUID, operation: UInt8, length: Int) -> Data {
+        var header = Data([operation])
+        header.append(contentsOf: id.uuidString.utf8)
+        withUnsafeBytes(of: UInt32(length).bigEndian) { header.append(contentsOf: $0) }
+        return header
+    }
+
+    func begin(id: UUID, clipboard: Bool) async -> NoteSession {
+        let standalone = NoteSession(id: id, peer: nil, reply: nil)
+        guard let installation = await availability.refresh(),
+              case .active(let pid) = running(installation) else { return standalone }
+        let peer = NotePeer(installation: installation, pid: pid)
+        let result = await exchange(peer, id, clipboard ? CaptureWire.start : CaptureWire.startOCR, Data())
+        if case .reply(let byte) = result {
+            return NoteSession(id: id, peer: peer, reply: byte)
+        }
+        // The editor might have received start even if we lost its reply.
+        return NoteSession(id: id, peer: peer, reply: nil)
+    }
+
+    func signal(_ session: NoteSession, operation: UInt8) async {
+        guard let peer = session.peer, operation == CaptureWire.finish || operation == CaptureWire.frozen,
+              await availability.refresh() == peer.installation,
+              case .active(peer.pid) = running(peer.installation) else { return }
+        _ = await exchange(peer, session.id, operation, Data())
+    }
+
+    func save(_ image: Data, session: NoteSession, to expected: RecordingInstallation? = nil) async -> Bool {
+        guard !image.isEmpty, image.count <= CaptureWire.limit else { return false }
+        // An unanswered start may conceal an append target. Never guess or switch editors.
+        if session.peer != nil && !(1...4).contains(session.reply ?? 0) { return false }
+        let op = session.append ? CaptureWire.append : CaptureWire.collect
+        return await deliver(image, id: session.id, op: op, original: session.peer,
+                             expected: expected ?? availability.installation) == 1
+    }
+
+    func reviewMemo(_ text: String, id: UUID,
+                    to expected: RecordingInstallation? = nil) async -> CaptureWire.ReviewReply {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= CaptureWire.textLimit else { return .failed }
+        let reply = await deliver(Data(text.utf8), id: id, op: CaptureWire.reviewMemo, original: nil,
+                                  expected: expected ?? availability.installation)
+        return CaptureWire.ReviewReply(rawValue: reply) ?? .failed
+    }
+
+    private func deliver(_ data: Data, id: UUID, op: UInt8, original: NotePeer?,
+                         expected: RecordingInstallation?) async -> UInt8 {
+        // The displayed target may have been replaced while encoding or checking its signature.
+        guard !Task.isCancelled, let installation = await availability.refresh(), !Task.isCancelled,
+              expected == nil || expected == installation else { return 0 }
+        let peer: NotePeer
+        switch running(installation) {
+        case .conflict:
+            return 0
+        case .active(let pid):
+            peer = NotePeer(installation: installation, pid: pid)
+            if let original, peer != original { return 0 }
+        case .stopped:
+            guard original == nil, op == CaptureWire.collect || op == CaptureWire.reviewMemo,
+                  let pid = await launch(installation),
+                  await availability.refresh() == installation else { return 0 }
+            peer = NotePeer(installation: installation, pid: pid)
+        }
+        // Retry only a not-yet-listening socket. An ambiguous write needs explicit user retry.
+        for attempt in 0..<40 {
+            guard !Task.isCancelled, availability.installation == installation else { return 0 }
+            switch await exchange(peer, id, op, data) {
+            case .reply(let byte): return byte
+            case .failed: return 0
+            case .unavailable:
+                guard original == nil, attempt < 39 else { return 0 }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
         return 0
     }
